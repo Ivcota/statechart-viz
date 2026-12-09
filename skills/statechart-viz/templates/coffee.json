@@ -1,9 +1,19 @@
 {
   "id": "coffee",
   "initial": "Ready",
+  "context": { "cups": 0, "status": "waiting" },
   "states": {
-    "Ready": { "on": { "ORDER": "Brewing" } },
-    "Brewing": { "on": { "BREWED": "Served", "CANCEL": "Ready" } },
+    "Ready": {
+      "on": {
+        "ORDER": { "target": "Brewing", "code": "cups += 1", "assign": { "cups": 1, "status": "brewing" } }
+      }
+    },
+    "Brewing": {
+      "on": {
+        "BREWED": { "target": "Served", "code": "status = \"served\"", "assign": { "status": "served" } },
+        "CANCEL": { "target": "Ready", "code": "status = \"waiting\"", "assign": { "status": "waiting" } }
+      }
+    },
     "Served": { "type": "final" }
   }
 }
