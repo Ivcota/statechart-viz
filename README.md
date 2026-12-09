@@ -1,6 +1,6 @@
 # statechart-viz
 
-A statechart you can hand to someone. One HTML file, dark canvas, cards and pills. Click the bright pill and the chart moves. Nothing to install in the page, and no state-machine library.
+A statechart you can hand to someone. One HTML file, dark canvas, cards and pills. Click the bright pill and the chart moves. Step back through every click. Copy link puts the steps in the URL, so the person you send it to opens the same step. Nothing to install in the page, and no state-machine library.
 
 <p align="center">
   <img src="docs/coffee.png" width="380" alt="A coffee chart. Ready is lit, ORDER is the bright pill, and CANCEL is dim until brewing starts.">
@@ -68,6 +68,48 @@ This is a deploy (build and tests), a kitchen ticket, or a move-in checklist. Ea
 
 The file is [templates/order.json](skills/statechart-viz/templates/order.json).
 
+## A door that needs a key
+
+A guard that reads context decides whether a pill works. The door opens only after UNLOCK sets `key` to true.
+
+```json
+{
+  "id": "door",
+  "initial": "Shut",
+  "context": { "key": false },
+  "states": {
+    "Shut": {
+      "description": "Shut. It opens only with the key.",
+      "on": {
+        "UNLOCK": { "target": "Shut", "assign": { "key": true } },
+        "OPEN": { "target": "Open", "guard": "key" }
+      }
+    },
+    "Open": {
+      "description": "Open.",
+      "on": { "CLOSE": "Shut" }
+    }
+  }
+}
+```
+
+Open the page. **OPEN** is dashed, and a click does nothing. Click **UNLOCK**. The panel shows `"key": true`, and **OPEN** lights up.
+
+A guard can compare and combine values, as in `cups > 0`, `status == "waiting"`, or `cups > 0 && !paid`. A bare name reads that key from context, and a missing key is false. A phrase that is not an expression, such as `still warm`, stays a caption and blocks nothing. To count, write the assign value as an expression, as in `"cups": "= cups + 1"`. Any other assign value is copied as it is. A `description` is the line under the status while that state is active.
+
+The file is [templates/door.json](skills/statechart-viz/templates/door.json).
+
+## Play it back
+
+The page keeps every step you take. These keys and buttons work on any chart.
+
+- Press 1 through 9 to send the bright pills in order. The status line numbers them.
+- Press the left and right arrows, or click **Back** and **Forward**, to move through the steps. Home goes to the start, and End goes to the latest step.
+- Click a step in the panel to jump to it.
+- Click a pill or press a digit while you stand on an earlier step. The page continues from there and drops the steps after it.
+- Click **Copy link**. The steps go into the URL hash, and opening that URL replays them.
+- Press R, or click **Restart**, to start over.
+
 ## Prompts worth trying
 
 Paste one of these after you name the skill.
@@ -90,6 +132,6 @@ cd statechart-viz
 node skills/statechart-viz/scripts/render-statechart.mjs skills/statechart-viz/templates/coffee.json -o coffee.html
 ```
 
-Open `coffee.html`. The other templates sit next to that one: [latte](skills/statechart-viz/templates/latte.json), [order](skills/statechart-viz/templates/order.json), [a delay](skills/statechart-viz/templates/after.json), [a free move](skills/statechart-viz/templates/always.json), and [coming back](skills/statechart-viz/templates/recall.json).
+Open `coffee.html`. The other templates sit next to that one: [latte](skills/statechart-viz/templates/latte.json), [order](skills/statechart-viz/templates/order.json), [a door with a key](skills/statechart-viz/templates/door.json), [a delay](skills/statechart-viz/templates/after.json), [a free move](skills/statechart-viz/templates/always.json), and [coming back](skills/statechart-viz/templates/recall.json).
 
-State names are the words on the cards. Events are `UPPER_SNAKE`. A guard is drawn as a caption. It does not block the pill.
+State names are the words on the cards. Events are `UPPER_SNAKE`. A guard is drawn as a caption. A guard that reads context also blocks the pill until it is true.
