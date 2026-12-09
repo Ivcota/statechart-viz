@@ -26,6 +26,8 @@ const DONE = '#3ddc97'
 // ratios are what read as air — a pill needs a channel, and a nested card
 // needs a margin before it meets the region border.
 const PILL_H = 34
+const GUARD_CHARS = 24
+const GUARD_LEAD = 15
 const CLEAR = 36
 const H_AIR = 56
 const GAP_Y = PILL_H + CLEAR * 2
@@ -98,6 +100,35 @@ function selfTest() {
         },
       },
       Served: { type: 'final' },
+    },
+  }])
+  configs.push(['stack', {
+    id: 'stack',
+    initial: 'Pending',
+    states: {
+      Pending: {
+        on: {
+          POLL_EMPTY: 'Pending',
+          POLL_RESULTS: 'Succeeded',
+          POLL_FAILED: 'Failed',
+          WAITED_24H: 'Disabled',
+        },
+      },
+      Succeeded: { on: { RERUN: { target: 'Pending', guard: 'current' } } },
+      Disabled: { on: { RERUN: { target: 'Pending', guard: 'current' } } },
+      Failed: {
+        on: {
+          RUN: { target: 'Pending', guard: 'background FR and the search data is unchanged' },
+        },
+      },
+    },
+  }])
+  configs.push(['caption', {
+    id: 'caption',
+    initial: 'No row',
+    states: {
+      'No row': { on: { RUN: { target: 'Calling', guard: 'no reusable SUCCESS or DISABLED row' } } },
+      Calling: {},
     },
   }])
   for (const [name, config] of configs) {
@@ -201,6 +232,7 @@ function compile(config) {
 }
 
 function layout(graph) {
+  for (const edge of graph.edges) edge.slot = null
   measure(graph, null)
   place(graph, null, 0, 0)
   const gutters = backGutters(graph)
@@ -257,11 +289,13 @@ function measure(graph, id) {
   }
 
   const ranks = rankKids(graph, id, kids)
+  const gapHeights = assignDownSlots(graph, id, ranks)
   const rowWidths = ranks.map((row) => rowWidth(graph, row))
   const labelW = node ? Math.ceil(node.label.length * 11 + 72) : 0
   const inner = Math.max(labelW, ...rowWidths, 188)
   let y = header + marker
-  for (const row of ranks) {
+  for (let rowIndex = 0; rowIndex < ranks.length; rowIndex++) {
+    const row = ranks[rowIndex]
     const rowW = rowWidth(graph, row)
     const rowH = Math.max(...row.map((kid) => kid.h))
     let x = pad + (inner - rowW) / 2
@@ -272,9 +306,9 @@ function measure(graph, id) {
       const next = row[i + 1]
       x += kid.w + (next ? gapBetween(graph, kid, next, SIBLING) : 0)
     }
-    y += rowH + gap
+    const gapH = rowIndex < ranks.length - 1 ? gapHeights[rowIndex] : 0
+    y += rowH + gapH
   }
-  y -= gap
   if (node) {
     node.w = inner + pad * 2
     node.h = y + pad
@@ -298,7 +332,21 @@ function route(graph, edge, index, gutters) {
   const back = isBack(graph, edge)
   const beside = isBeside(source, target)
   const same = edge.source === edge.target
+  const slot = edge.slot ? downSlot(graph, edge) : null
   let points
+  if (slot && !same) {
+    const x1 = source.x + source.w / 2
+    const x2 = target.x + target.w / 2
+    const y1 = source.y + source.h
+    const y2 = target.y
+    if (Math.abs(x1 - x2) < 2) points = [[x1, y1], [x2, y2]]
+    else {
+      const elbow = Math.min(y2 - 18, Math.max(slot.top + slot.gapHeight - 12, slot.y))
+      points = [[x1, y1], [x1, elbow], [x2, elbow], [x2, y2]]
+    }
+    const min = edge.kind === 'done' || edge.kind === 'error' ? 76 : 0
+    return { index, edge, points, pill: pillBox(edge.label, x1, slot.y, min) }
+  }
   if (beside) {
     const y = source.y + source.h / 2
     const x1 = source.x < target.x ? source.x + source.w : source.x
@@ -328,6 +376,8 @@ function route(graph, edge, index, gutters) {
       [lane.gx, toY],
       [toX, toY],
     ]
+    const min = edge.kind === 'done' || edge.kind === 'error' ? 76 : 0
+    return { index, edge, points, pill: pillBox(edge.label, lane.gx, lane.py, min) }
   } else {
     const shift = laneOffset(graph, edge, index)
     const x1 = source.x + source.w / 2 + shift
@@ -723,9 +773,9 @@ function pillEl(route) {
        <path d="M ${pill.x + 12.5} ${pill.y + pill.h / 2} l 2.4 2.4 l 5 -5" fill="none" stroke="${DONE}" stroke-width="1.6"/>`
     : ''
   const textX = edge.kind === 'done' ? pill.x + pill.w / 2 + 8 : pill.x + pill.w / 2
-  const guard = edge.guard
-    ? `<text class="guard" x="${pill.x + pill.w / 2}" y="${pill.y + pill.h + 14}" text-anchor="middle">${esc(edge.guard)}</text>`
-    : ''
+  const guard = guardBlock(edge).lines.map((line, lineIndex) =>
+    `<text class="guard" x="${pill.x + pill.w / 2}" y="${pill.y + pill.h + 14 + lineIndex * GUARD_LEAD}" text-anchor="middle">${esc(line)}</text>`
+  ).join('')
   return `<g data-edge="${index}" class="kind-${edge.kind}">
     <rect class="pill" x="${pill.x}" y="${pill.y}" width="${pill.w}" height="${pill.h}" rx="${pill.h / 2}"/>
     ${check}
@@ -795,8 +845,9 @@ function boundsOf(graph) {
       xs.push(x)
       ys.push(y)
     }
-    xs.push(route.pill.x, route.pill.x + route.pill.w)
-    ys.push(route.pill.y, route.pill.y + route.pill.h + (route.edge.guard ? 18 : 0))
+    const ink = inkBox(route.edge, route.pill)
+    xs.push(ink.x, ink.x + ink.w)
+    ys.push(ink.y, ink.y + ink.h)
   }
   for (const node of graph.markers) {
     xs.push(node.x - 4)
@@ -820,6 +871,106 @@ function findUnreachable(graph) {
   }
   visit(graph.initial)
   return graph.nodes.filter((node) => !seen.has(node.id)).map((node) => node.id)
+}
+
+// Downward edges that leave the same row used to drop their pills on one point.
+// Stack those pills in the gap under the row, and grow the gap to hold them.
+function assignDownSlots(graph, parentId, ranks) {
+  const rankOf = new Map()
+  ranks.forEach((row, index) => row.forEach((kid) => rankOf.set(kid.id, index)))
+  const byRank = new Map()
+  for (const edge of graph.edges) {
+    if (edge.source === edge.target) continue
+    const sourceChild = childUnder(graph, parentId, edge.source)
+    const targetChild = childUnder(graph, parentId, edge.target)
+    if (!sourceChild || !targetChild || sourceChild.id === targetChild.id) continue
+    const fromRank = rankOf.get(sourceChild.id)
+    const toRank = rankOf.get(targetChild.id)
+    if (fromRank == null || toRank == null || toRank <= fromRank) continue
+    if (!byRank.has(fromRank)) byRank.set(fromRank, [])
+    byRank.get(fromRank).push(edge)
+  }
+  const gapHeights = ranks.map(() => GAP_Y)
+  for (const [fromRank, edges] of byRank) {
+    let cursor = CLEAR
+    for (const edge of edges) {
+      edge.slot = { parentId, fromRank, fromTop: cursor + PILL_H / 2, gapHeight: 0 }
+      cursor += PILL_H + guardBlock(edge).h + CLEAR
+    }
+    gapHeights[fromRank] = Math.max(GAP_Y, cursor)
+    for (const edge of edges) edge.slot.gapHeight = gapHeights[fromRank]
+  }
+  return gapHeights
+}
+
+function childUnder(graph, parentId, nodeId) {
+  let current = graph.byId.get(nodeId)
+  while (current && current.parentId !== parentId) {
+    current = current.parentId ? graph.byId.get(current.parentId) : null
+  }
+  return current
+}
+
+function downSlot(graph, edge) {
+  const kids = graph.nodes.filter((item) => item.parentId === edge.slot.parentId)
+  const row = rankKids(graph, edge.slot.parentId, kids)[edge.slot.fromRank]
+  const top = Math.max(...row.map((kid) => kid.y + kid.h))
+  return { y: top + edge.slot.fromTop, top, gapHeight: edge.slot.gapHeight }
+}
+
+function guardLines(guard) {
+  if (!guard) return []
+  const words = guard.split(/\s+/)
+  const lines = []
+  let line = ''
+  for (const word of words) {
+    const next = line ? `${line} ${word}` : word
+    if (line && next.length > GUARD_CHARS) {
+      lines.push(line)
+      line = word
+    } else line = next
+  }
+  if (line) lines.push(line)
+  return lines
+}
+
+function guardBlock(edge) {
+  const lines = guardLines(edge.guard)
+  const w = lines.reduce((max, line) => Math.max(max, Math.ceil(line.length * 7.2)), 0)
+  const h = lines.length ? 14 + (lines.length - 1) * GUARD_LEAD + 4 : 0
+  return { lines, w, h }
+}
+
+function occupiedBoxes(graph) {
+  const boxes = graph.nodes.map((node) => ({ x: node.x, y: node.y, w: node.w, h: node.h }))
+  for (const edge of graph.edges) {
+    if (edge.source === edge.target) {
+      const source = graph.byId.get(edge.source)
+      const out = pillWidth(edge) / 2 + CLEAR
+      const cx = source.x + source.w + out
+      const cy = source.y + source.h / 2
+      boxes.push(inkBox(edge, pillBox(edge.label, cx, cy)))
+      continue
+    }
+    if (!edge.slot) continue
+    const slot = downSlot(graph, edge)
+    const source = graph.byId.get(edge.source)
+    boxes.push(inkBox(edge, pillBox(edge.label, source.x + source.w / 2, slot.y)))
+  }
+  return boxes
+}
+
+function inkBox(edge, pill) {
+  const guard = guardBlock(edge)
+  const w = Math.max(pill.w, guard.w)
+  const h = pill.h + guard.h
+  return {
+    label: edge.label,
+    x: pill.x + pill.w / 2 - w / 2,
+    y: pill.y,
+    w,
+    h,
+  }
 }
 
 function gapBetween(graph, from, to, fallback) {
@@ -894,31 +1045,72 @@ function backGutters(graph) {
     let base = side === 'right'
       ? Math.max(source.x + source.w, target.x + target.w)
       : Math.min(source.x, target.x)
-    for (const node of graph.nodes) {
-      if (node.y + node.h <= y0 || node.y >= y1) continue
-      base = side === 'right' ? Math.max(base, node.x + node.w) : Math.min(base, node.x)
+    for (const box of occupiedBoxes(graph)) {
+      if (box.y + box.h <= y0 || box.y >= y1) continue
+      base = side === 'right' ? Math.max(base, box.x + box.w) : Math.min(base, box.x)
     }
-    items.push({ index, side, base, w: pillWidth(edge), y0, y1 })
+    const block = guardBlock(edge)
+    items.push({
+      index,
+      side,
+      base,
+      w: Math.max(pillWidth(edge), block.w),
+      h: PILL_H + block.h,
+      y0,
+      y1,
+    })
   })
-  items.sort((a, b) => a.y0 - b.y0 || a.base - b.base)
-  const placed = []
   const gutters = new Map()
-  for (const item of items) {
-    let gx = item.side === 'right'
-      ? item.base + CLEAR + item.w / 2
-      : item.base - CLEAR - item.w / 2
-    for (const other of placed) {
-      if (other.side !== item.side) continue
-      if (!(item.y0 < other.y1 && other.y0 < item.y1)) continue
-      gx = item.side === 'right'
-        ? Math.max(gx, other.gx + (other.w + item.w) / 2 + CLEAR)
-        : Math.min(gx, other.gx - (other.w + item.w) / 2 - CLEAR)
+  for (const side of ['right', 'left']) {
+    const group = items.filter((item) => item.side === side)
+    group.sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1) || a.index - b.index)
+    const columns = []
+    for (const item of group) {
+      const prefer = (item.y0 + item.y1) / 2
+      const lo = item.y0 + PILL_H / 2
+      const hi = item.y1 - PILL_H / 2
+      let column = columns.findIndex((intervals) => closestFree(intervals, lo, hi, prefer, item.h) != null)
+      if (column === -1) {
+        column = columns.length
+        columns.push([])
+      }
+      const py = closestFree(columns[column], lo, hi, prefer, item.h) ?? prefer
+      columns[column].push({ y0: py - PILL_H / 2, y1: py - PILL_H / 2 + item.h })
+      item.col = column
+      item.py = py
     }
-    item.gx = gx
-    placed.push(item)
-    gutters.set(item.index, item)
+    const lane = Math.max(0, ...group.map((item) => item.w))
+    for (const item of group) {
+      const mates = group.filter((other) => other.col === item.col)
+      const rail = item.side === 'right'
+        ? Math.max(...mates.map((other) => other.base))
+        : Math.min(...mates.map((other) => other.base))
+      const span = lane / 2 + item.col * (lane + CLEAR)
+      item.gx = item.side === 'right' ? rail + CLEAR + span : rail - CLEAR - span
+      gutters.set(item.index, item)
+    }
   }
   return gutters
+}
+
+function closestFree(intervals, lo, hi, prefer, h) {
+  if (!(lo <= hi)) return null
+  const top = (y) => y - PILL_H / 2
+  const bottom = (y) => top(y) + h
+  const hits = (y) => intervals.some((it) => bottom(y) + CLEAR > it.y0 && top(y) - CLEAR < it.y1)
+  const fits = (y) => y >= lo && y <= hi && !hits(y)
+  if (fits(prefer)) return prefer
+  let best = null
+  let bestDist = Infinity
+  for (let y = lo; y <= hi; y += 4) {
+    if (!fits(y)) continue
+    const dist = Math.abs(y - prefer)
+    if (dist < bestDist) {
+      best = y
+      bestDist = dist
+    }
+  }
+  return best
 }
 
 function tightSpots(graph) {
@@ -954,13 +1146,7 @@ function tightSpots(graph) {
       if (gap < 28) spots.push(`nodes ${a.id} and ${b.id} are ${gap.toFixed(0)}px apart`)
     }
   }
-  const pills = graph.routes.map((route) => ({
-    label: route.edge.label,
-    x: route.pill.x,
-    y: route.pill.y,
-    w: route.pill.w,
-    h: route.pill.h + (route.edge.guard ? 18 : 0),
-  }))
+  const pills = graph.routes.map((route) => inkBox(route.edge, route.pill))
   for (const route of graph.routes) {
     const pill = pills[route.index]
     const skip = ancestors(route.edge.source)
