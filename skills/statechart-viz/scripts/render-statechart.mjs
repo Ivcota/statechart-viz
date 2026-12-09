@@ -39,9 +39,34 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 function selfTest() {
   const root = dirname(fileURLToPath(import.meta.url))
   const required = ['id="restart"', 'id="trace"', 'cursor: pointer', 'data-edge', '>Restart<']
-  for (const name of ['coffee', 'latte', 'order']) {
-    const config = JSON.parse(readFileSync(join(root, '../templates', `${name}.json`), 'utf8'))
+  const configs = ['coffee', 'latte', 'order'].map((name) => [
+    name,
+    JSON.parse(readFileSync(join(root, '../templates', `${name}.json`), 'utf8')),
+  ])
+  configs.push(['markup', {
+    id: 'markup',
+    initial: 'Ready',
+    context: { note: '</script><img src=x onerror=alert(1)>' },
+    states: {
+      Ready: {
+        on: {
+          GO: {
+            target: 'Done',
+            code: '</SCRIPT>',
+            assign: { note: '</script>' },
+          },
+        },
+      },
+      Done: { type: 'final' },
+    },
+  }])
+  for (const [name, config] of configs) {
     const html = renderHtml(config)
+    const closers = html.match(/<\/script/gi) || []
+    if (closers.length !== 1) {
+      console.error(`${name} script breakout`)
+      process.exitCode = 1
+    }
     for (const bit of required) {
       if (!html.includes(bit)) {
         console.error(`${name} missing ${bit}`)
@@ -407,7 +432,7 @@ function page(graph, title) {
 <aside id="trace"></aside>
 </div>
 <script>
-const graph = ${JSON.stringify(model)}
+const graph = ${scriptJson(model)}
 const byId = new Map(graph.nodes.map((node) => [node.id, node]))
 const nodesOf = (parentId) => graph.nodes.filter((node) => node.parentId === parentId)
 
@@ -822,4 +847,11 @@ function parallelIcon(x, y) {
 
 function esc(value) {
   return String(value).replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char])
+}
+
+function scriptJson(value) {
+  return JSON.stringify(value)
+    .replace(/[<>&]/g, (char) => ({ '<': '\\u003c', '>': '\\u003e', '&': '\\u0026' })[char])
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')
 }
