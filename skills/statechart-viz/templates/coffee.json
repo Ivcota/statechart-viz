@@ -4,16 +4,18 @@
   "context": { "cups": 0, "status": "waiting" },
   "states": {
     "Ready": {
+      "description": "Waiting for an order.",
       "on": {
-        "ORDER": { "target": "Brewing", "code": "cups += 1", "assign": { "cups": 1, "status": "brewing" } }
+        "ORDER": { "target": "Brewing", "code": "cups += 1", "assign": { "cups": "= cups + 1", "status": "brewing" } }
       }
     },
     "Brewing": {
+      "description": "The cup is on the machine.",
       "on": {
         "BREWED": { "target": "Served", "code": "status = \"served\"", "assign": { "status": "served" } },
         "CANCEL": { "target": "Ready", "code": "status = \"waiting\"", "assign": { "status": "waiting" } }
       }
     },
-    "Served": { "type": "final" }
+    "Served": { "type": "final", "description": "The cup is ready." }
   }
 }

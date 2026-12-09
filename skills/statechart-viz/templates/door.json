@@ -1,0 +1,18 @@
+{
+  "id": "door",
+  "initial": "Shut",
+  "context": { "key": false },
+  "states": {
+    "Shut": {
+      "description": "Shut. It opens only with the key.",
+      "on": {
+        "UNLOCK": { "target": "Shut", "assign": { "key": true } },
+        "OPEN": { "target": "Open", "guard": "key" }
+      }
+    },
+    "Open": {
+      "description": "Open.",
+      "on": { "CLOSE": "Shut" }
+    }
+  }
+}
