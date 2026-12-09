@@ -1,19 +1,4 @@
 #!/usr/bin/env node
-// Turn a statechart config (JSON) into one HTML file.
-//
-// Drawn fields:
-//   id, initial, context, states[].on, states[].after, states[].always,
-//   states[].onDone, states[].invoke.onDone, states[].invoke.onError,
-//   states[].type final | parallel | history, states[].initial, states[].states,
-//   states[].description (one line shown while the state is active)
-// A transition object may include code (text only) and assign (next values).
-// An assign string that starts with "=" is an expression over context.
-// A guard string, or a guard object with type, is drawn as "if <name>".
-// A guard that parses as an expression over context also gates the edge.
-// State keys are the card labels. Event names are the pill labels.
-//
-//   node scripts/render-statechart.mjs machine.json -o machine.html
-
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -24,12 +9,12 @@ const PILL = '#16161e'
 const INK = '#f5f7f7'
 const MUTED = '#b7b9c6'
 const DONE = '#3ddc97'
+const CAPTION_H = 18
 
 // Room around cards and pills. The chart scales to the viewport, so these
 // ratios are what read as air — a pill needs a channel, and a nested card
 // needs a margin before it meets the region border.
 const PILL_H = 34
-const CAPTION = 18
 const CLEAR = 36
 const H_AIR = 56
 const GAP_Y = PILL_H + CLEAR * 2
@@ -120,6 +105,16 @@ function selfTest() {
       console.error(`${name} ${spot}`)
       process.exitCode = 1
     }
+  }
+  const hostile = renderHtml({
+    id: 'hostile',
+    initial: 'Ready',
+    states: { Ready: { description: 'a</script>b' } },
+  })
+  const closes = hostile.match(/<\/script>/g) || []
+  if (closes.length !== 1 || !hostile.includes('\\u003c/script>')) {
+    console.error('hostile description broke the page script')
+    process.exitCode = 1
   }
   const checks = checkPlayer(template, crowded)
   if (process.exitCode) process.exit(process.exitCode)
@@ -879,7 +874,7 @@ function route(graph, edge, index, gutters) {
   }
   const mid = pillAnchor(graph, points)
   if (beside) mid[0] += laneOffset(graph, edge, index, true)
-  const lift = edge.guard && !beside && !same && !back ? CAPTION / 2 : 0
+  const lift = edge.guard && !beside && !same && !back ? CAPTION_H / 2 : 0
   if (lift) {
     mid[1] -= lift
     if (points.length === 4) points[1][1] = points[2][1] = mid[1]
@@ -1071,7 +1066,7 @@ function page(graph, title) {
 </aside>
 </div>
 <script>
-const graph = ${JSON.stringify(modelOf(graph))}
+const graph = ${JSON.stringify(modelOf(graph)).replaceAll('<', '\\u003c')}
 ${evalExpr.toString()}
 ${createPlayer.toString()}
 const byId = new Map(graph.nodes.map((node) => [node.id, node]))
@@ -1116,8 +1111,10 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault()
     player.scrub(shown.view + (event.key === 'ArrowLeft' ? -1 : 1))
   } else if (event.key === 'Home') {
+    event.preventDefault()
     player.scrub(0)
   } else if (event.key === 'End') {
+    event.preventDefault()
     player.scrub(shown.steps.length)
   }
 })
@@ -1317,7 +1314,7 @@ function boundsOf(graph) {
       ys.push(y)
     }
     xs.push(route.pill.x, route.pill.x + route.pill.w)
-    ys.push(route.pill.y, route.pill.y + route.pill.h + (route.edge.guard ? CAPTION : 0))
+    ys.push(route.pill.y, route.pill.y + route.pill.h + (route.edge.guard ? CAPTION_H : 0))
   }
   for (const node of graph.markers) {
     xs.push(node.x - 4)
@@ -1480,7 +1477,7 @@ function tightSpots(graph) {
     x: route.pill.x,
     y: route.pill.y,
     w: route.pill.w,
-    h: route.pill.h + (route.edge.guard ? CAPTION : 0),
+    h: route.pill.h + (route.edge.guard ? CAPTION_H : 0),
   }))
   for (const route of graph.routes) {
     const pill = pills[route.index]
