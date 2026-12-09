@@ -1,0 +1,27 @@
+{
+  "id": "order",
+  "initial": "Preparing",
+  "states": {
+    "Preparing": {
+      "type": "parallel",
+      "onDone": "Ready for pickup",
+      "states": {
+        "Coffee": {
+          "initial": "Brewing",
+          "states": {
+            "Brewing": { "on": { "COFFEE_READY": "Ready" } },
+            "Ready": { "type": "final" }
+          }
+        },
+        "Donut": {
+          "initial": "Glazing",
+          "states": {
+            "Glazing": { "on": { "DONUT_READY": "Ready" } },
+            "Ready": { "type": "final" }
+          }
+        }
+      }
+    },
+    "Ready for pickup": { "type": "final" }
+  }
+}

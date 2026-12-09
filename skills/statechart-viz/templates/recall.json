@@ -1,0 +1,22 @@
+{
+  "id": "recall",
+  "initial": "Work",
+  "states": {
+    "Work": {
+      "initial": "Idle",
+      "on": { "LEAVE": "Away" },
+      "states": {
+        "Idle": { "on": { "OPEN": "Task" } },
+        "Task": {
+          "initial": "One",
+          "states": {
+            "One": { "on": { "NEXT": "Two" } },
+            "Two": {}
+          }
+        },
+        "H": { "type": "history", "history": "deep" }
+      }
+    },
+    "Away": { "on": { "BACK": "Work.H" } }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "id": "after",
+  "initial": "Armed",
+  "states": {
+    "Armed": { "after": { "30": "Landed" } },
+    "Landed": {}
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "id": "always",
+  "initial": "Armed",
+  "states": {
+    "Armed": { "always": "Landed" },
+    "Landed": {}
+  }
+}

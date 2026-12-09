@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>coffee</title>
+<style>
+  html, body { margin: 0; background: #070708; color: #f5f7f7; }
+  body { min-height: 100vh; display: grid; place-items: center; }
+  .stage { display: grid; justify-items: center; gap: 22px; }
+  .status {
+    margin: 0;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    letter-spacing: 0.04em;
+    color: #8d91a3;
+  }
+  .status b { color: #f5f7f7; font-weight: 600; }
+  .status .sep { margin: 0 8px; color: #4c4f5e; }
+  .status i {
+    font-style: normal;
+    margin-left: 8px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: #f4f6f8;
+    color: #14151c;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+  }
+  .bar { display: flex; align-items: center; gap: 18px; }
+  #restart {
+    font: 700 11px "Segoe UI", system-ui, sans-serif;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #f4f6f8;
+    background: transparent;
+    border: 1px solid #3a3d4c;
+    border-radius: 999px;
+    padding: 7px 12px;
+    cursor: pointer;
+  }
+  #restart:hover { border-color: #f4f6f8; }
+  svg { height: 78vh; width: auto; max-width: 94vw; }
+  text { font-family: "Segoe UI", system-ui, sans-serif; }
+  [data-node] { opacity: 0.4; }
+  [data-node].live { opacity: 1; }
+  .card { fill: #2e2f3c; stroke: #72758b; stroke-width: 1.5; }
+  .region { fill: #2e2f3c; stroke: #72758b; stroke-width: 1.5; stroke-dasharray: 6 5; }
+  .live .card, .live .region { fill: #3a3c4e; stroke: #f4f6f8; stroke-width: 1.75; }
+  .line { fill: none; stroke: #3e4152; stroke-width: 1.75; }
+  .hot .line { stroke: #f4f6f8; stroke-width: 2; marker-end: url(#arrow-hot); }
+  .pill { fill: #12131a; stroke: #3a3d4c; stroke-width: 1.5; }
+  .event { fill: #8b8fa3; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; }
+  .hot .pill { fill: #f4f6f8; stroke: #f4f6f8; }
+  [data-edge].hot, [data-edge].hot * { cursor: pointer; }
+  .hot .event { fill: #14151c; }
+  .hot.kind-done .pill, .hot.kind-invoke .pill { fill: #10281f; stroke: #3ddc97; }
+  .hot.kind-done .event, .hot.kind-invoke .event { fill: #c8f8df; }
+  .cold { opacity: 0.42; }
+  .name { fill: #f5f7f7; font-size: 18px; font-weight: 600; }
+  .guard { fill: #b7b9c6; font-size: 12px; }
+</style>
+<body>
+<div class="stage">
+<svg viewBox="-44 -56 432.5 866" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="coffee statechart">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 1.2 L9 5 L0 8.8 Z" fill="#3e4152"/>
+    </marker>
+    <marker id="arrow-hot" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 1.2 L9 5 L0 8.8 Z" fill="#f4f6f8"/>
+    </marker>
+  </defs>
+  <g data-node="Ready">
+    <rect class="card" x="35.5" y="28" width="188" height="58" rx="16"/>
+    
+    <text class="name" x="129.5" y="57" text-anchor="middle" dominant-baseline="central">Ready</text>
+  </g>
+<g data-node="Preparing">
+    <rect class="card" x="12" y="172" width="235" height="438" rx="18"/>
+    
+    <text class="name" x="30" y="196" dominant-baseline="central">› Preparing</text>
+  </g>
+<g data-node="Preparing.Grinding">
+    <rect class="card" x="35.5" y="246" width="188" height="58" rx="16"/>
+    
+    <text class="name" x="129.5" y="275" text-anchor="middle" dominant-baseline="central">Grinding</text>
+  </g>
+<g data-node="Preparing.Brewing">
+    <rect class="card" x="35.5" y="390" width="188" height="58" rx="16"/>
+    
+    <text class="name" x="129.5" y="419" text-anchor="middle" dominant-baseline="central">Brewing</text>
+  </g>
+<g data-node="Preparing.Steaming milk">
+    <rect class="card" x="30" y="534" width="199" height="58" rx="16"/>
+    
+    <text class="name" x="129.5" y="563" text-anchor="middle" dominant-baseline="central">Steaming milk</text>
+  </g>
+<g data-node="Served">
+    <rect class="card" x="35.5" y="696" width="188" height="58" rx="16"/>
+    <circle cx="82.5" cy="725" r="9" fill="none" stroke="#f5f7f7" stroke-width="1.7"/>
+    <circle cx="82.5" cy="725" r="3.5" fill="#f5f7f7"/>
+    <text class="name" x="139.5" y="725" text-anchor="middle" dominant-baseline="central">Served</text>
+  </g>
+<g data-path="0" class="kind-event"><path class="line" d="M88.1 86.0 L88.1 129.0 L77.8 129.0 L77.8 172.0" marker-end="url(#arrow)"/></g>
+<g data-path="1" class="kind-event"><path class="line" d="M247.0 196.0 L293.0 196.0 L293.0 57.0 L223.5 57.0" marker-end="url(#arrow)"/></g>
+<g data-path="2" class="kind-event"><path class="line" d="M129.5 304.0 L129.5 390.0" marker-end="url(#arrow)"/></g>
+<g data-path="3" class="kind-event"><path class="line" d="M129.5 448.0 L129.5 534.0" marker-end="url(#arrow)"/></g>
+<g data-path="4" class="kind-event"><path class="line" d="M129.5 592.0 L129.5 696.0" marker-end="url(#arrow)"/></g>
+<g>
+    <circle cx="43.5" cy="12" r="5" fill="#f5f7f7"/>
+    <path class="line" d="M 47.5 15 Q 45.5 24 69.5 28" marker-end="url(#arrow)"/>
+  </g>
+<g>
+    <circle cx="43.5" cy="230" r="5" fill="#f5f7f7"/>
+    <path class="line" d="M 47.5 233 Q 45.5 242 69.5 246" marker-end="url(#arrow)"/>
+  </g>
+<g data-edge="0" class="kind-event">
+    <rect class="pill" x="53.14" y="90.5" width="70" height="34" rx="17"/>
+    
+    <text class="event" x="88.14" y="107.5" text-anchor="middle" dominant-baseline="central" fill="#f5f7f7">ORDER</text>
+    
+  </g>
+<g data-edge="1" class="kind-event">
+    <rect class="pill" x="253.5" y="109.5" width="79" height="34" rx="17"/>
+    
+    <text class="event" x="293" y="126.5" text-anchor="middle" dominant-baseline="central" fill="#f5f7f7">CANCEL</text>
+    
+  </g>
+<g data-edge="2" class="kind-event">
+    <rect class="pill" x="90" y="330" width="79" height="34" rx="17"/>
+    
+    <text class="event" x="129.5" y="347" text-anchor="middle" dominant-baseline="central" fill="#f5f7f7">GROUND</text>
+    
+  </g>
+<g data-edge="3" class="kind-event">
+    <rect class="pill" x="90" y="474" width="79" height="34" rx="17"/>
+    
+    <text class="event" x="129.5" y="491" text-anchor="middle" dominant-baseline="central" fill="#f5f7f7">BREWED</text>
+    
+  </g>
+<g data-edge="4" class="kind-event">
+    <rect class="pill" x="86" y="627" width="87" height="34" rx="17"/>
+    
+    <text class="event" x="129.5" y="644" text-anchor="middle" dominant-baseline="central" fill="#f5f7f7">STEAMED</text>
+    
+  </g>
+</svg>
+<div class="bar">
+<p class="status" id="status"></p>
+<button type="button" id="restart">Restart</button>
+</div>
+</div>
+<script>
+const graph = {"initial":"Ready","nodes":[{"id":"Ready","parentId":null,"kind":"atomic","initialKey":null,"deep":false,"label":"Ready"},{"id":"Preparing","parentId":null,"kind":"compound","initialKey":"Grinding","deep":false,"label":"Preparing"},{"id":"Preparing.Grinding","parentId":"Preparing","kind":"atomic","initialKey":null,"deep":false,"label":"Grinding"},{"id":"Preparing.Brewing","parentId":"Preparing","kind":"atomic","initialKey":null,"deep":false,"label":"Brewing"},{"id":"Preparing.Steaming milk","parentId":"Preparing","kind":"atomic","initialKey":null,"deep":false,"label":"Steaming milk"},{"id":"Served","parentId":null,"kind":"final","initialKey":null,"deep":false,"label":"Served"}],"edges":[{"source":"Ready","target":"Preparing","label":"ORDER","kind":"event","delayMs":null},{"source":"Preparing","target":"Ready","label":"CANCEL","kind":"event","delayMs":null},{"source":"Preparing.Grinding","target":"Preparing.Brewing","label":"GROUND","kind":"event","delayMs":null},{"source":"Preparing.Brewing","target":"Preparing.Steaming milk","label":"BREWED","kind":"event","delayMs":null},{"source":"Preparing.Steaming milk","target":"Served","label":"STEAMED","kind":"event","delayMs":null}]}
+const byId = new Map(graph.nodes.map((node) => [node.id, node]))
+const nodesOf = (parentId) => graph.nodes.filter((node) => node.parentId === parentId)
+
+function enter(id) {
+  const node = byId.get(id)
+  if (!node) return []
+  if (node.kind === 'parallel') return nodesOf(id).flatMap((child) => enter(child.id))
+  if (node.kind === 'history') return recall(node)
+  if (node.kind === 'compound') {
+    const next = node.initialKey ? id + '.' + node.initialKey : id
+    return next === id ? [id] : enter(next)
+  }
+  return [id]
+}
+
+function recall(node) {
+  const parent = byId.get(node.parentId)
+  const remembered = memory[node.parentId]
+  const fallback = parent && parent.initialKey ? node.parentId + '.' + parent.initialKey : node.parentId
+  if (!remembered) return enter(fallback)
+  if (node.deep) return enter(remembered)
+  const rest = remembered.startsWith(node.parentId + '.') ? remembered.slice(node.parentId.length + 1).split('.')[0] : ''
+  return enter(rest ? node.parentId + '.' + rest : fallback)
+}
+
+let memory = {}
+let leaves = enter(graph.initial)
+const timers = new Map()
+settle()
+paint()
+
+function restart() {
+  for (const handle of timers.values()) clearTimeout(handle)
+  timers.clear()
+  memory = {}
+  leaves = enter(graph.initial)
+  settle()
+  paint()
+}
+
+document.getElementById('restart').addEventListener('click', restart)
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'r' && !event.metaKey && !event.ctrlKey && !event.altKey) restart()
+})
+
+document.querySelectorAll('[data-edge]').forEach((pill) => {
+  pill.addEventListener('click', () => {
+    const edge = graph.edges[Number(pill.dataset.edge)]
+    if (!enabled(edge)) return
+    apply(edge)
+    settle()
+    paint()
+  })
+})
+
+function apply(edge) {
+  const target = edge.target
+  for (const leaf of leaves) {
+    if (leaf !== edge.source && !leaf.startsWith(edge.source + '.')) continue
+    let id = leaf
+    while (id) {
+      const parentId = byId.get(id) && byId.get(id).parentId
+      if (!parentId) break
+      const parent = byId.get(parentId)
+      if (parent && parent.kind === 'compound' && !target.startsWith(parentId + '.')) memory[parentId] = leaf
+      id = parentId
+    }
+  }
+  leaves = leaves.filter((leaf) => leaf !== edge.source && !leaf.startsWith(edge.source + '.'))
+  leaves.push(...enter(edge.target))
+}
+
+function settle() {
+  const seen = new Set()
+  while (true) {
+    const index = graph.edges.findIndex((edge) => edge.kind === 'always' && matches(edge))
+    if (index < 0 || seen.has(index)) break
+    seen.add(index)
+    apply(graph.edges[index])
+  }
+  graph.edges.forEach((edge, index) => {
+    const armed = edge.kind === 'after' && typeof edge.delayMs === 'number' && matches(edge)
+    if (armed && !timers.has(index)) {
+      const handle = setTimeout(() => {
+        timers.delete(index)
+        if (!matches(edge)) return
+        apply(edge)
+        settle()
+        paint()
+      }, edge.delayMs)
+      timers.set(index, handle)
+    }
+    if (!armed && timers.has(index)) {
+      clearTimeout(timers.get(index))
+      timers.delete(index)
+    }
+  })
+}
+
+function enabled(edge) {
+  if (edge.kind === 'always' || edge.kind === 'after') return false
+  return matches(edge)
+}
+
+function matches(edge) {
+  const same = graph.edges.filter((other) =>
+    other.label === edge.label &&
+    other.kind === edge.kind &&
+    leaves.some((leaf) => leaf === other.source || leaf.startsWith(other.source + '.'))
+  )
+  if (!same.length) return false
+  same.sort((a, b) => b.source.length - a.source.length)
+  if (same[0] !== edge) return false
+  if (edge.kind === 'done' && !settled(edge.source)) return false
+  return true
+}
+
+function settled(id) {
+  const node = byId.get(id)
+  if (!node) return false
+  if (node.kind === 'parallel') return nodesOf(id).every((child) => settled(child.id))
+  if (node.kind === 'compound') {
+    const leaf = leaves.find((item) => item === id || item.startsWith(id + '.'))
+    return Boolean(leaf && leaf !== id && byId.get(leaf)?.kind === 'final')
+  }
+  return node.kind === 'final'
+}
+
+function paint() {
+  const live = new Set()
+  for (const leaf of leaves) {
+    let id = leaf
+    while (id) {
+      live.add(id)
+      id = byId.get(id)?.parentId ?? null
+    }
+  }
+  for (const node of graph.nodes) {
+    document.querySelector('[data-node="' + CSS.escape(node.id) + '"]').classList.toggle('live', live.has(node.id))
+  }
+  graph.edges.forEach((edge, index) => {
+    const on = enabled(edge)
+    document.querySelectorAll('[data-edge="' + index + '"], [data-path="' + index + '"]').forEach((el) => {
+      el.classList.toggle('hot', on)
+      el.classList.toggle('cold', !on)
+    })
+  })
+  const safe = (value) => String(value).replace(/[&<>]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char])
+  const here = leaves.map((id) => byId.get(id)?.label).filter(Boolean)
+  const ready = graph.edges.filter((edge) => enabled(edge)).map((edge) => edge.label)
+  document.getElementById('status').innerHTML =
+    here.map((name) => '<b>' + safe(name) + '</b>').join('<span class="sep">·</span>') +
+    '<span class="sep">·</span>' +
+    (ready.length ? 'send ' + ready.map((name) => '<i>' + safe(name) + '</i>').join('') : 'no events')
+}
+</script>
