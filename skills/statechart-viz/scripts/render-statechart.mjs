@@ -22,6 +22,20 @@ const INK = '#f5f7f7'
 const MUTED = '#b7b9c6'
 const DONE = '#3ddc97'
 
+// Room around cards and pills. The chart scales to the viewport, so these
+// ratios are what read as air — a pill needs a channel, and a nested card
+// needs a margin before it meets the region border.
+const PILL_H = 34
+const CLEAR = 36
+const H_AIR = 56
+const GAP_Y = PILL_H + CLEAR * 2
+const GAP_X = 128
+const GAP_REGION = 64
+const SIBLING = 48
+const PAD_ROOT = 28
+const PAD_NEST = 32
+const MARKER = 40
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2)
   if (args.includes('--self-test')) selfTest()
@@ -39,8 +53,54 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 function selfTest() {
   const root = dirname(fileURLToPath(import.meta.url))
   const required = ['id="restart"', 'id="trace"', 'cursor: pointer', 'data-edge', '>Restart<']
-  for (const name of ['coffee', 'latte', 'order']) {
-    const config = JSON.parse(readFileSync(join(root, '../templates', `${name}.json`), 'utf8'))
+  const configs = ['coffee', 'latte', 'order', 'after', 'always', 'recall'].map((name) => [
+    name,
+    JSON.parse(readFileSync(join(root, '../templates', `${name}.json`), 'utf8')),
+  ])
+  configs.push(['branch', {
+    id: 'branch',
+    initial: 'Start',
+    states: {
+      Start: { on: { LEFT: 'West', RIGHT: 'East' } },
+      West: { on: { BACK: 'Start', NEXT: 'East' } },
+      East: { on: { BACK: 'Start' } },
+    },
+  }])
+  configs.push(['twins', {
+    id: 'twins',
+    initial: 'Lane',
+    states: {
+      Lane: {
+        type: 'parallel',
+        states: {
+          A: {
+            initial: 'One',
+            states: {
+              One: { on: { GO: 'Two', RUSH: 'Two' } },
+              Two: { on: { BACK: 'One' } },
+            },
+          },
+        },
+      },
+    },
+  }])
+  configs.push(['crowded', {
+    id: 'crowded',
+    initial: 'Ready',
+    states: {
+      Ready: { on: { ORDER: 'Brewing', RUSH: 'Brewing' } },
+      Brewing: {
+        initial: 'Hot',
+        on: { CANCEL: 'Ready' },
+        states: {
+          Hot: { on: { POUR: 'Cool' } },
+          Cool: { on: { DONE: '#crowded.Served', BACK: 'Hot' }, always: { target: 'Hot', guard: 'still warm' } },
+        },
+      },
+      Served: { type: 'final' },
+    },
+  }])
+  for (const [name, config] of configs) {
     const html = renderHtml(config)
     for (const bit of required) {
       if (!html.includes(bit)) {
@@ -48,14 +108,25 @@ function selfTest() {
         process.exitCode = 1
       }
     }
+    const graph = build(config)
+    const tight = tightSpots(graph)
+    for (const spot of tight) {
+      console.error(`${name} ${spot}`)
+      process.exitCode = 1
+    }
   }
   if (process.exitCode) process.exit(process.exitCode)
   console.log('self-test ok')
 }
 
-export function renderHtml(config) {
+function build(config) {
   const graph = compile(config)
   layout(graph)
+  return graph
+}
+
+export function renderHtml(config) {
+  const graph = build(config)
   const unreachable = findUnreachable(graph)
   if (unreachable.length) {
     console.error(`unreachable: ${unreachable.join(', ')}`)
@@ -132,7 +203,8 @@ function compile(config) {
 function layout(graph) {
   measure(graph, null)
   place(graph, null, 0, 0)
-  graph.routes = graph.edges.map((edge, index) => route(graph, edge, index))
+  const gutters = backGutters(graph)
+  graph.routes = graph.edges.map((edge, index) => route(graph, edge, index, gutters))
   graph.markers = graph.nodes.filter((node) => isInitial(graph, node))
 }
 
@@ -155,9 +227,9 @@ function measure(graph, id) {
 
   const flow = flowOf(graph, id, kids)
   const header = node && (node.kind === 'compound' || node.kind === 'parallel') ? 46 : 0
-  const pad = id === null ? 12 : 18
-  const marker = 28
-  const gap = flow === 'row' ? (node?.kind === 'parallel' ? 28 : 108) : 86
+  const pad = id === null ? PAD_ROOT : PAD_NEST
+  const marker = MARKER
+  const gap = flow === 'row' ? (node?.kind === 'parallel' ? GAP_REGION : GAP_X) : GAP_Y
 
   if (flow === 'row') {
     const rowH = Math.max(...kids.map((kid) => kid.h))
@@ -185,18 +257,20 @@ function measure(graph, id) {
   }
 
   const ranks = rankKids(graph, id, kids)
-  const rowWidths = ranks.map((row) => row.reduce((sum, kid) => sum + kid.w, 0) + 24 * (row.length - 1))
+  const rowWidths = ranks.map((row) => rowWidth(graph, row))
   const labelW = node ? Math.ceil(node.label.length * 11 + 72) : 0
   const inner = Math.max(labelW, ...rowWidths, 188)
   let y = header + marker
   for (const row of ranks) {
-    const rowW = row.reduce((sum, kid) => sum + kid.w, 0) + 24 * (row.length - 1)
+    const rowW = rowWidth(graph, row)
     const rowH = Math.max(...row.map((kid) => kid.h))
     let x = pad + (inner - rowW) / 2
-    for (const kid of row) {
+    for (let i = 0; i < row.length; i++) {
+      const kid = row[i]
       kid.rx = x
       kid.ry = y
-      x += kid.w + 24
+      const next = row[i + 1]
+      x += kid.w + (next ? gapBetween(graph, kid, next, SIBLING) : 0)
     }
     y += rowH + gap
   }
@@ -218,51 +292,56 @@ function place(graph, id, ox, oy) {
   }
 }
 
-function route(graph, edge, index) {
+function route(graph, edge, index, gutters) {
   const source = graph.byId.get(edge.source)
   const target = graph.byId.get(edge.target)
-  const back = target.y + target.h / 2 < source.y + 8
-  const beside = target.x >= source.x + source.w - 4 && Math.abs(source.y - target.y) < 12
+  const back = isBack(graph, edge)
+  const beside = isBeside(source, target)
   const same = edge.source === edge.target
-  const pair = graph.edges.some((other) => other.source === edge.target && other.target === edge.source)
   let points
   if (beside) {
-    points = [
-      [source.x + source.w, source.y + source.h / 2],
-      [target.x, target.y + target.h / 2],
-    ]
+    const y = source.y + source.h / 2
+    const x1 = source.x < target.x ? source.x + source.w : source.x
+    const x2 = source.x < target.x ? target.x : target.x + target.w
+    points = [[x1, y], [x2, y]]
   } else if (same) {
-    const y = source.y + 18
+    const midY = source.y + source.h / 2
+    const stem = Math.min(source.h - 12, 52)
+    const y0 = midY - stem / 2
     const x = source.x + source.w
+    const out = pillWidth(edge) / 2 + CLEAR
     points = [
-      [x, y],
-      [x + 36, y],
-      [x + 36, y + 28],
-      [x, y + 28],
+      [x, y0],
+      [x + out, y0],
+      [x + out, y0 + stem],
+      [x, y0 + stem],
     ]
   } else if (back) {
+    const lane = gutters.get(index)
     const fromY = source.kind === 'compound' || source.kind === 'parallel' ? source.y + 24 : source.y + source.h / 2
-    const gutter = Math.max(source.x + source.w, target.x + target.w) + 46
+    const toY = target.y + target.h / 2
+    const fromX = lane.side === 'right' ? source.x + source.w : source.x
+    const toX = lane.side === 'right' ? target.x + target.w : target.x
     points = [
-      [source.x + source.w, fromY],
-      [gutter, fromY],
-      [gutter, target.y + target.h / 2],
-      [target.x + target.w, target.y + target.h / 2],
+      [fromX, fromY],
+      [lane.gx, fromY],
+      [lane.gx, toY],
+      [toX, toY],
     ]
   } else {
-    const bias = pair ? -source.w * 0.22 : 0
-    const x1 = source.x + source.w / 2 + bias
-    const x2 = target.x + target.w / 2 + (pair ? -target.w * 0.22 : 0)
+    const shift = laneOffset(graph, edge, index)
+    const x1 = source.x + source.w / 2 + shift
+    const x2 = target.x + target.w / 2 + shift
     const y1 = source.y + source.h
     const y2 = target.y
     points = Math.abs(x1 - x2) < 2
       ? [[x1, y1], [x2, y2]]
       : [[x1, y1], [x1, (y1 + y2) / 2], [x2, (y1 + y2) / 2], [x2, y2]]
   }
-  const mid = segmentMidpoint(points)
-  const pill = edge.kind === 'done' || edge.kind === 'error'
-    ? pillBox(edge.label, mid[0], mid[1], 76)
-    : pillBox(edge.label, mid[0], mid[1])
+  const mid = pillAnchor(graph, points)
+  if (beside) mid[0] += laneOffset(graph, edge, index, true)
+  const min = edge.kind === 'done' || edge.kind === 'error' ? 76 : 0
+  const pill = pillBox(edge.label, mid[0], mid[1], min)
   return { index, edge, points, pill }
 }
 
@@ -627,7 +706,7 @@ function pathEl(route) {
 
 function markerEl(node) {
   const cx = node.x + 8
-  const cy = node.y - 16
+  const cy = node.y - 22
   const tipX = node.x + 34
   const tipY = node.y
   return `<g>
@@ -655,25 +734,53 @@ function pillEl(route) {
   </g>`
 }
 
-function segmentMidpoint(points) {
-  let best = -1
-  let at = points[0]
-  for (let i = 0; i < points.length - 1; i++) {
-    const [x1, y1] = points[i]
-    const [x2, y2] = points[i + 1]
-    const length = Math.hypot(x2 - x1, y2 - y1)
-    if (length > best) {
-      best = length
-      at = [(x1 + x2) / 2, (y1 + y2) / 2]
-    }
-  }
-  return at
+function pillWidth(edge) {
+  const min = edge.kind === 'done' || edge.kind === 'error' ? 76 : 0
+  return Math.max(min, Math.ceil(edge.label.length * 8.4 + 28))
 }
 
 function pillBox(label, cx, cy, min = 0) {
   const w = Math.max(min, Math.ceil(label.length * 8.4 + 28))
-  const h = 34
+  const h = PILL_H
   return { x: cx - w / 2, y: cy - h / 2, w, h }
+}
+
+function pillAnchor(graph, points) {
+  if (points.length >= 4) {
+    const [x1, y1] = points[1]
+    const [x2, y2] = points[2]
+    return [(x1 + x2) / 2, (y1 + y2) / 2]
+  }
+  const [x1, y1] = points[0]
+  const [x2, y2] = points[points.length - 1]
+  if (Math.abs(x1 - x2) < 2) return verticalAnchor(graph, x1, y1, y2)
+  return [(x1 + x2) / 2, (y1 + y2) / 2]
+}
+
+function verticalAnchor(graph, x, y1, y2) {
+  const top = Math.min(y1, y2)
+  const bot = Math.max(y1, y2)
+  let gaps = [[top, bot]]
+  for (const node of graph.nodes) {
+    if (x < node.x - 1 || x > node.x + node.w + 1) continue
+    const overlaps = node.y < bot - 1 && node.y + node.h > top + 1
+    const inside = node.y <= top + 1 && node.y + node.h >= bot - 1
+    if (!overlaps || inside) continue
+    const next = []
+    for (const [g0, g1] of gaps) {
+      const c0 = Math.max(g0, node.y)
+      const c1 = Math.min(g1, node.y + node.h)
+      if (c1 <= g0 || c0 >= g1) next.push([g0, g1])
+      else {
+        if (c0 > g0) next.push([g0, c0])
+        if (c1 < g1) next.push([c1, g1])
+      }
+    }
+    gaps = next
+  }
+  const open = gaps.filter(([a, b]) => b - a >= 8).sort((a, b) => (b[1] - b[0]) - (a[1] - a[0]))[0]
+  const span = open || [top, bot]
+  return [x, (span[0] + span[1]) / 2]
 }
 
 function boundsOf(graph) {
@@ -693,7 +800,7 @@ function boundsOf(graph) {
   }
   for (const node of graph.markers) {
     xs.push(node.x - 4)
-    ys.push(node.y - 28)
+    ys.push(node.y - 34)
   }
   return { minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys) }
 }
@@ -716,12 +823,161 @@ function findUnreachable(graph) {
 }
 
 function gapBetween(graph, from, to, fallback) {
-  const edge = graph.edges.find((item) =>
-    (item.source === from.id && item.target === to.id) ||
-    (item.source === to.id && item.target === from.id)
+  const edges = graph.edges.filter((edge) =>
+    (edge.source === from.id && edge.target === to.id) ||
+    (edge.source === to.id && edge.target === from.id)
   )
-  if (!edge) return fallback
-  return Math.max(fallback, Math.ceil(edge.label.length * 8.4 + 28) + 28)
+  if (!edges.length) return fallback
+  const between = Math.max(0, edges.length - 1) * CLEAR
+  const needed = edges.reduce((sum, edge) => sum + pillWidth(edge), 0) + between + H_AIR * 2
+  return Math.max(fallback, needed)
+}
+
+function rowWidth(graph, row) {
+  let width = 0
+  for (let i = 0; i < row.length; i++) {
+    width += row[i].w
+    if (row[i + 1]) width += gapBetween(graph, row[i], row[i + 1], SIBLING)
+  }
+  return width
+}
+
+function isBeside(source, target) {
+  const sameBand = Math.abs(source.y - target.y) < 12
+  const separated = source.x + source.w <= target.x + 4 || target.x + target.w <= source.x + 4
+  return sameBand && separated
+}
+
+function isBack(graph, edge) {
+  const source = graph.byId.get(edge.source)
+  const target = graph.byId.get(edge.target)
+  if (edge.source === edge.target || isBeside(source, target)) return false
+  return target.y + target.h / 2 < source.y + 8
+}
+
+function laneOffset(graph, edge, index, bothWays = false) {
+  const mates = []
+  graph.edges.forEach((other, otherIndex) => {
+    const forward = other.source === edge.source && other.target === edge.target
+    const reverse = bothWays && other.source === edge.target && other.target === edge.source
+    if (forward || reverse) mates.push(otherIndex)
+  })
+  if (mates.length < 2) return 0
+  const widths = mates.map((otherIndex) => pillWidth(graph.edges[otherIndex]))
+  const lane = mates.indexOf(index)
+  let cursor = 0
+  const centers = widths.map((width) => {
+    const center = cursor + width / 2
+    cursor += width + CLEAR
+    return center
+  })
+  return centers[lane] - (cursor - CLEAR) / 2
+}
+
+function backGutters(graph) {
+  const items = []
+  graph.edges.forEach((edge, index) => {
+    if (!isBack(graph, edge)) return
+    const source = graph.byId.get(edge.source)
+    const target = graph.byId.get(edge.target)
+    const fromY = source.kind === 'compound' || source.kind === 'parallel' ? source.y + 24 : source.y + source.h / 2
+    const toY = target.y + target.h / 2
+    const crosses = (node, y) => node.id !== source.id && node.y < y && node.y + node.h > y
+    const blocked = (dir) => graph.nodes.some((node) => {
+      if (!crosses(node, fromY)) return false
+      return dir === 'right' ? node.x >= source.x + source.w - 4 : node.x + node.w <= source.x + 4
+    })
+    // A return leaves along the open side so it does not cut through a sibling.
+    const side = blocked('right') && !blocked('left') ? 'left' : 'right'
+    const y0 = Math.min(fromY, toY)
+    const y1 = Math.max(fromY, toY)
+    let base = side === 'right'
+      ? Math.max(source.x + source.w, target.x + target.w)
+      : Math.min(source.x, target.x)
+    for (const node of graph.nodes) {
+      if (node.y + node.h <= y0 || node.y >= y1) continue
+      base = side === 'right' ? Math.max(base, node.x + node.w) : Math.min(base, node.x)
+    }
+    items.push({ index, side, base, w: pillWidth(edge), y0, y1 })
+  })
+  items.sort((a, b) => a.y0 - b.y0 || a.base - b.base)
+  const placed = []
+  const gutters = new Map()
+  for (const item of items) {
+    let gx = item.side === 'right'
+      ? item.base + CLEAR + item.w / 2
+      : item.base - CLEAR - item.w / 2
+    for (const other of placed) {
+      if (other.side !== item.side) continue
+      if (!(item.y0 < other.y1 && other.y0 < item.y1)) continue
+      gx = item.side === 'right'
+        ? Math.max(gx, other.gx + (other.w + item.w) / 2 + CLEAR)
+        : Math.min(gx, other.gx - (other.w + item.w) / 2 - CLEAR)
+    }
+    item.gx = gx
+    placed.push(item)
+    gutters.set(item.index, item)
+  }
+  return gutters
+}
+
+function tightSpots(graph) {
+  const spots = []
+  const ancestors = (id) => {
+    const set = new Set()
+    let current = graph.byId.get(id)
+    while (current?.parentId) {
+      set.add(current.parentId)
+      current = graph.byId.get(current.parentId)
+    }
+    return set
+  }
+  const boxGap = (a, b) => {
+    const dx = Math.max(0, a.x - (b.x + b.w), b.x - (a.x + a.w))
+    const dy = Math.max(0, a.y - (b.y + b.h), b.y - (a.y + a.h))
+    if (dx === 0 && dy === 0) return 0
+    if (dx === 0) return dy
+    if (dy === 0) return dx
+    return Math.hypot(dx, dy)
+  }
+  const contains = (outer, inner) =>
+    inner.x >= outer.x - 1 &&
+    inner.y >= outer.y - 1 &&
+    inner.x + inner.w <= outer.x + outer.w + 1 &&
+    inner.y + inner.h <= outer.y + outer.h + 1
+  for (let i = 0; i < graph.nodes.length; i++) {
+    for (let j = i + 1; j < graph.nodes.length; j++) {
+      const a = graph.nodes[i]
+      const b = graph.nodes[j]
+      if (contains(a, b) || contains(b, a)) continue
+      const gap = boxGap(a, b)
+      if (gap < 28) spots.push(`nodes ${a.id} and ${b.id} are ${gap.toFixed(0)}px apart`)
+    }
+  }
+  const pills = graph.routes.map((route) => ({
+    label: route.edge.label,
+    x: route.pill.x,
+    y: route.pill.y,
+    w: route.pill.w,
+    h: route.pill.h + (route.edge.guard ? 18 : 0),
+  }))
+  for (const route of graph.routes) {
+    const pill = pills[route.index]
+    const skip = ancestors(route.edge.source)
+    for (const id of ancestors(route.edge.target)) skip.add(id)
+    for (const node of graph.nodes) {
+      if (skip.has(node.id)) continue
+      const gap = boxGap(pill, node)
+      if (gap < 24) spots.push(`${route.edge.label} is ${gap.toFixed(0)}px from ${node.id}`)
+    }
+  }
+  for (let i = 0; i < pills.length; i++) {
+    for (let j = i + 1; j < pills.length; j++) {
+      const gap = boxGap(pills[i], pills[j])
+      if (gap < 20) spots.push(`pills ${pills[i].label} and ${pills[j].label} are ${gap.toFixed(0)}px apart`)
+    }
+  }
+  return spots
 }
 
 function flowOf(graph, id, kids) {
