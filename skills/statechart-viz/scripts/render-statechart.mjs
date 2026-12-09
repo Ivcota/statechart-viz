@@ -2,9 +2,10 @@
 // Turn a statechart config (JSON) into one HTML file.
 //
 // Drawn fields:
-//   id, initial, states[].on, states[].after, states[].always,
+//   id, initial, context, states[].on, states[].after, states[].always,
 //   states[].onDone, states[].invoke.onDone, states[].invoke.onError,
 //   states[].type final | parallel | history, states[].initial, states[].states
+// A transition object may include code (text only) and assign (next values).
 // A guard string, or a guard object with type, is drawn as "if <name>".
 // State keys are the card labels. Event names are the pill labels.
 //
@@ -37,7 +38,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 function selfTest() {
   const root = dirname(fileURLToPath(import.meta.url))
-  const required = ['id="restart"', 'cursor: pointer', 'data-edge', '>Restart<']
+  const required = ['id="restart"', 'id="trace"', 'cursor: pointer', 'data-edge', '>Restart<']
   for (const name of ['coffee', 'latte', 'order']) {
     const config = JSON.parse(readFileSync(join(root, '../templates', `${name}.json`), 'utf8'))
     const html = renderHtml(config)
@@ -78,6 +79,8 @@ function compile(config) {
       kind,
       guard,
       delayMs: kind === 'after' ? delayMs : null,
+      code: typeof spec.code === 'string' ? spec.code : null,
+      assign: plainObject(spec.assign),
     })
   }
 
@@ -123,7 +126,7 @@ function compile(config) {
       process.exitCode = 1
     }
   }
-  return { id: machineId, initial: config.initial, nodes, edges, byId }
+  return { id: machineId, initial: config.initial, context: plainObject(config.context) || {}, nodes, edges, byId }
 }
 
 function layout(graph) {
@@ -280,6 +283,7 @@ function page(graph, title) {
   ].join('\n')
   const model = {
     initial: graph.initial,
+    context: structuredClone(graph.context),
     nodes: graph.nodes.map((node) => ({
       id: node.id,
       parentId: node.parentId,
@@ -294,6 +298,8 @@ function page(graph, title) {
       label: edge.label,
       kind: edge.kind,
       delayMs: edge.delayMs,
+      code: edge.code,
+      assign: edge.assign,
     })),
   }
   return `<!doctype html>
@@ -303,8 +309,29 @@ function page(graph, title) {
 <title>${esc(title)}</title>
 <style>
   html, body { margin: 0; background: #070708; color: ${INK}; }
-  body { min-height: 100vh; display: grid; place-items: center; }
-  .stage { display: grid; justify-items: center; gap: 22px; }
+  body { min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+  .shell {
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 28px;
+    width: min(1200px, 100%);
+    box-sizing: border-box;
+    padding: 24px 28px;
+  }
+  .stage { display: grid; justify-items: center; gap: 22px; min-width: 0; }
+  #trace {
+    flex: 0 0 280px;
+    margin: 8px 0 0;
+    background: #070708;
+    color: ${INK};
+    font: 13px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
+    white-space: pre-wrap;
+  }
+  @media (max-width: 720px) {
+    .shell { flex-direction: column; align-items: center; }
+    #trace { flex-basis: auto; width: min(280px, 100%); }
+  }
   .status {
     margin: 0;
     font-family: "Segoe UI", system-ui, sans-serif;
@@ -338,7 +365,7 @@ function page(graph, title) {
     cursor: pointer;
   }
   #restart:hover { border-color: #f4f6f8; }
-  svg { height: 78vh; width: auto; max-width: 94vw; }
+  svg { height: 78vh; width: auto; max-width: 100%; }
   text { font-family: "Segoe UI", system-ui, sans-serif; }
   [data-node] { opacity: 0.4; }
   [data-node].live { opacity: 1; }
@@ -359,6 +386,7 @@ function page(graph, title) {
   .guard { fill: ${MUTED}; font-size: 12px; }
 </style>
 <body>
+<div class="shell">
 <div class="stage">
 <svg viewBox="${view}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(title)} statechart">
   <defs>
@@ -375,6 +403,8 @@ function page(graph, title) {
 <p class="status" id="status"></p>
 <button type="button" id="restart">Restart</button>
 </div>
+</div>
+<aside id="trace"></aside>
 </div>
 <script>
 const graph = ${JSON.stringify(model)}
@@ -405,6 +435,9 @@ function recall(node) {
 
 let memory = {}
 let leaves = enter(graph.initial)
+const initialContext = structuredClone(graph.context || {})
+let context = structuredClone(initialContext)
+let steps = []
 const timers = new Map()
 settle()
 paint()
@@ -413,6 +446,8 @@ function restart() {
   for (const handle of timers.values()) clearTimeout(handle)
   timers.clear()
   memory = {}
+  context = structuredClone(initialContext)
+  steps = []
   leaves = enter(graph.initial)
   settle()
   paint()
@@ -434,6 +469,10 @@ document.querySelectorAll('[data-edge]').forEach((pill) => {
 })
 
 function apply(edge) {
+  const from = leafLabels()
+  const before = structuredClone(context)
+  if (edge.assign) Object.assign(context, edge.assign)
+  const after = structuredClone(context)
   const target = edge.target
   for (const leaf of leaves) {
     if (leaf !== edge.source && !leaf.startsWith(edge.source + '.')) continue
@@ -448,6 +487,12 @@ function apply(edge) {
   }
   leaves = leaves.filter((leaf) => leaf !== edge.source && !leaf.startsWith(edge.source + '.'))
   leaves.push(...enter(edge.target))
+  steps.push({ label: edge.label, from, to: leafLabels(), code: edge.code, before, after })
+  if (steps.length > 12) steps.shift()
+}
+
+function leafLabels() {
+  return leaves.map((id) => byId.get(id)?.label).filter(Boolean).join(' · ')
 }
 
 function settle() {
@@ -532,6 +577,12 @@ function paint() {
     here.map((name) => '<b>' + safe(name) + '</b>').join('<span class="sep">·</span>') +
     '<span class="sep">·</span>' +
     (ready.length ? 'send ' + ready.map((name) => '<i>' + safe(name) + '</i>').join('') : 'no events')
+  const trace = ['state', JSON.stringify(context, null, 2)]
+  for (const step of steps) {
+    trace.push('', step.from + ' → ' + step.to, step.label)
+    if (step.code) trace.push(step.code)
+  }
+  document.getElementById('trace').textContent = trace.join('\\n')
 }
 </script>
 `
@@ -730,6 +781,11 @@ function guardName(guard) {
   if (typeof guard === 'string') return `if ${guard}`
   if (typeof guard.type === 'string') return `if ${guard.type}`
   return null
+}
+
+function plainObject(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return structuredClone(value)
 }
 
 function asList(value) {
