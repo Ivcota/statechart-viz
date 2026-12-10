@@ -1,16 +1,4 @@
 #!/usr/bin/env node
-// Turn a statechart config (JSON) into one HTML file.
-//
-// Drawn fields:
-//   id, initial, context, states[].on, states[].after, states[].always,
-//   states[].onDone, states[].invoke.onDone, states[].invoke.onError,
-//   states[].type final | parallel | history, states[].initial, states[].states
-// A transition object may include code (text only) and assign (next values).
-// A guard string, or a guard object with type, is drawn as "if <name>".
-// State keys are the card labels. Event names are the pill labels.
-//
-//   node scripts/render-statechart.mjs machine.json -o machine.html
-
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -21,6 +9,7 @@ const PILL = '#16161e'
 const INK = '#f5f7f7'
 const MUTED = '#b7b9c6'
 const DONE = '#3ddc97'
+const CAPTION_H = 18
 
 // Room around cards and pills. The chart scales to the viewport, so these
 // ratios are what read as air — a pill needs a channel, and a nested card
@@ -54,11 +43,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
 
 function selfTest() {
   const root = dirname(fileURLToPath(import.meta.url))
-  const required = ['id="restart"', 'id="trace"', 'cursor: pointer', 'data-edge', '>Restart<']
-  const configs = ['coffee', 'latte', 'order', 'after', 'always', 'recall'].map((name) => [
-    name,
-    JSON.parse(readFileSync(join(root, '../templates', `${name}.json`), 'utf8')),
-  ])
+  const template = (name) => JSON.parse(readFileSync(join(root, '../templates', `${name}.json`), 'utf8'))
+  const required = [
+    'id="restart"', 'id="trace"', 'cursor: pointer', 'data-edge', '>Restart<',
+    'id="share"', 'id="back"', 'prefers-reduced-motion', 'scale(0.96)',
+  ]
+  const configs = ['coffee', 'latte', 'order', 'after', 'always', 'recall', 'door'].map((name) => [name, template(name)])
   configs.push(['branch', {
     id: 'branch',
     initial: 'Start',
@@ -86,7 +76,7 @@ function selfTest() {
       },
     },
   }])
-  configs.push(['crowded', {
+  const crowded = {
     id: 'crowded',
     initial: 'Ready',
     states: {
@@ -101,7 +91,8 @@ function selfTest() {
       },
       Served: { type: 'final' },
     },
-  }])
+  }
+  configs.push(['crowded', crowded])
   configs.push(['stack', {
     id: 'stack',
     initial: 'Pending',
@@ -146,8 +137,206 @@ function selfTest() {
       process.exitCode = 1
     }
   }
+  const hostile = renderHtml({
+    id: 'hostile',
+    initial: 'Ready',
+    states: { Ready: { description: 'a</script>b' } },
+  })
+  const closes = hostile.match(/<\/script>/g) || []
+  if (closes.length !== 1 || !hostile.includes('\\u003c/script>')) {
+    console.error('hostile description broke the page script')
+    process.exitCode = 1
+  }
+  const checks = checkPlayer(template, crowded)
   if (process.exitCode) process.exit(process.exitCode)
-  console.log('self-test ok')
+  console.log(`self-test ok, ${checks} player checks`)
+}
+
+function checkPlayer(template, crowded) {
+  let count = 0
+  const fail = (message) => {
+    console.error(`player ${message}`)
+    process.exitCode = 1
+  }
+  const expect = (name, actual, wanted) => {
+    count++
+    if (JSON.stringify(actual) !== JSON.stringify(wanted)) fail(`${name}: got ${JSON.stringify(actual)}, want ${JSON.stringify(wanted)}`)
+  }
+  const play = (config) => {
+    const model = modelOf(compile(config))
+    const clock = { now: 0, queue: [] }
+    let changes = 0
+    const schedule = (fn, ms) => {
+      const task = { at: clock.now + ms, fn, dead: false }
+      clock.queue.push(task)
+      return () => { task.dead = true }
+    }
+    const player = createPlayer(model, schedule, () => clock.now, () => changes++)
+    const labels = (indexes) => indexes.map((index) => model.edges[index].label)
+    const look = () => player.snapshot()
+    return {
+      player,
+      changes: () => changes,
+      index: (label) => model.edges.findIndex((edge) => edge.label === label),
+      leaves: () => look().leaves,
+      context: () => look().context,
+      ready: () => labels(look().ready),
+      blocked: () => labels(look().blocked),
+      steps: () => labels(look().steps.map((step) => step.index)),
+      press(label) {
+        const index = look().ready.find((ready) => model.edges[ready].label === label)
+        if (index === undefined) fail(`${label} is not ready in ${look().leaves}`)
+        else player.send(index)
+      },
+      advance(ms) {
+        const end = clock.now + ms
+        const due = () => clock.queue.filter((task) => !task.dead && task.at <= end).sort((a, b) => a.at - b.at)[0]
+        for (let task = due(); task; task = due()) {
+          task.dead = true
+          clock.now = task.at
+          task.fn()
+        }
+        clock.now = end
+      },
+    }
+  }
+
+  const expressions = [
+    ['key', { key: true }, true],
+    ['cups > 0', { cups: 0 }, false],
+    ['status == "waiting"', { status: 'waiting' }, true],
+    ["status != 'waiting'", { status: 'waiting' }, false],
+    ['!paid', {}, true],
+    ['order.status', { order: { status: 'open' } }, 'open'],
+    ['order.missing.deep', { order: {} }, undefined],
+    ['cups + 1 >= 2 && -cups < 0 || false', { cups: 1 }, true],
+    ['(1 + 2) - 4', {}, -1],
+    ['"a\\"b"', {}, 'a"b'],
+    ['1 == "1"', {}, false],
+  ]
+  for (const [source, context, wanted] of expressions) expect(`evalExpr ${source}`, evalExpr(source, context), wanted)
+  for (const phrase of ['still warm', 'cups = 1', 'a < b < c', 'f(x)', '"open', '']) {
+    expect(`guardSource rejects ${phrase}`, guardSource(phrase), null)
+  }
+  expect('guardSource reads a guard object', guardSource({ type: 'cups > 0' }), 'cups > 0')
+
+  const door = play(template('door'))
+  expect('door ready at start', door.ready(), ['UNLOCK'])
+  expect('door blocks OPEN', door.blocked(), ['OPEN'])
+  door.press('UNLOCK')
+  expect('door ready after UNLOCK', door.ready(), ['UNLOCK', 'OPEN'])
+  expect('door blocks nothing after UNLOCK', door.blocked(), [])
+  door.press('OPEN')
+  expect('door opens', door.leaves(), ['Open'])
+  expect('door describes Open', door.player.snapshot().descriptions, ['Open.'])
+
+  const warm = play(crowded)
+  warm.press('ORDER')
+  warm.press('POUR')
+  expect('phrase guard does not gate always', warm.leaves(), ['Brewing.Hot'])
+  expect('always records its step', warm.steps(), ['ORDER', 'POUR', 'always'])
+
+  const coffee = play(template('coffee'))
+  expect('coffee starts with no cups', coffee.context(), { cups: 0, status: 'waiting' })
+  coffee.press('ORDER')
+  expect('ORDER counts a cup', coffee.context(), { cups: 1, status: 'brewing' })
+  coffee.press('CANCEL')
+  coffee.press('ORDER')
+  expect('second ORDER counts again', coffee.context().cups, 2)
+  coffee.player.restart()
+  expect('restart puts the cups back', coffee.context(), { cups: 0, status: 'waiting' })
+
+  const lanes = (left, right) => play({
+    id: 'lanes',
+    initial: 'S',
+    context: { left, right },
+    states: { S: { on: { GO: [{ target: 'L', guard: 'left' }, { target: 'R', guard: 'right' }] } }, L: {}, R: {} },
+  })
+  const rightOnly = lanes(false, true)
+  rightOnly.press('GO')
+  expect('GO skips a false guard', rightOnly.leaves(), ['R'])
+  const both = lanes(true, true)
+  both.press('GO')
+  expect('GO takes the first true guard', both.leaves(), ['L'])
+
+  const nest = play({
+    id: 'nest',
+    initial: 'P',
+    states: { P: { initial: 'C', on: { GO: 'Out' }, states: { C: { on: { GO: 'D' } }, D: {} } }, Out: {} },
+  })
+  nest.press('GO')
+  expect('child GO beats parent GO', nest.leaves(), ['P.D'])
+  nest.press('GO')
+  expect('parent GO runs when no child has one', nest.leaves(), ['Out'])
+
+  const after = play(template('after'))
+  after.advance(29)
+  expect('after waits its delay', after.leaves(), ['Armed'])
+  after.advance(1)
+  expect('after fires on time', after.leaves(), ['Landed'])
+
+  const fuseConfig = {
+    id: 'fuse',
+    initial: 'Idle',
+    states: { Idle: { on: { ARM: 'Armed' } }, Armed: { after: { 30: 'Landed' } }, Landed: {} },
+  }
+  const fuse = play(fuseConfig)
+  fuse.press('ARM')
+  fuse.advance(10)
+  fuse.player.scrub(0)
+  expect('scrub shows the start', fuse.leaves(), ['Idle'])
+  fuse.advance(100)
+  expect('looking back does not fire the wait', fuse.steps(), ['ARM'])
+  fuse.player.scrub(fuse.player.snapshot().steps.length)
+  fuse.advance(19)
+  expect('the wait resumes at the end', fuse.leaves(), ['Armed'])
+  fuse.advance(1)
+  expect('the rest of the wait fires', fuse.leaves(), ['Landed'])
+
+  const fork = play(template('coffee'))
+  fork.press('ORDER')
+  fork.press('CANCEL')
+  fork.player.scrub(1)
+  fork.press('BREWED')
+  expect('fork keeps two steps', fork.player.snapshot().steps.length, 2)
+  expect('fork drops the abandoned step', fork.steps(), ['ORDER', 'BREWED'])
+  expect('fork stands at the live end', [fork.player.snapshot().view, fork.player.snapshot().atLive], [2, true])
+  fork.player.scrub(1)
+  const seen = fork.changes()
+  fork.player.send(fork.index('ORDER'))
+  expect('a send that cannot run still drops the future', [fork.steps(), fork.changes() - seen], [['ORDER'], 1])
+
+  const runs = [
+    ['coffee', template('coffee'), (run) => ['ORDER', 'CANCEL', 'ORDER', 'BREWED'].forEach((label) => run.press(label))],
+    ['crowded', crowded, (run) => ['ORDER', 'POUR'].forEach((label) => run.press(label))],
+    ['fuse', fuseConfig, (run) => { run.press('ARM'); run.advance(30) }],
+  ]
+  for (const [name, config, drive] of runs) {
+    const sent = play(config)
+    drive(sent)
+    const copy = play(config)
+    copy.player.replay(sent.player.snapshot().steps.map((step) => step.index))
+    sent.advance(1000)
+    copy.advance(1000)
+    const state = (run) => ({ leaves: run.leaves(), context: run.context(), steps: run.steps() })
+    expect(`replay ${name} matches sending`, state(copy), state(sent))
+  }
+  const middle = play(crowded)
+  middle.press('ORDER')
+  middle.press('POUR')
+  middle.player.scrub(2)
+  const link = play(crowded)
+  link.player.replay(middle.player.snapshot().steps.slice(0, 2).map((step) => step.index))
+  expect('replay of a viewed prefix lands on that step', [link.leaves(), link.steps()], [['Brewing.Cool'], ['ORDER', 'POUR']])
+  const resumed = play(fuseConfig)
+  resumed.player.replay([resumed.index('ARM')])
+  resumed.advance(30)
+  expect('replay arms the wait at the end', resumed.steps(), ['ARM', 'after 30ms'])
+  const stale = play(template('coffee'))
+  stale.player.replay([stale.index('BREWED'), 99])
+  expect('replay stops at an edge it cannot take', stale.steps(), [])
+
+  return count
 }
 
 function build(config) {
@@ -173,16 +362,26 @@ function compile(config) {
 
   function addEdge(source, raw, label, kind, delayMs = null) {
     const spec = raw == null ? {} : typeof raw === 'string' ? { target: raw } : raw
-    const guard = guardName(spec.guard)
+    const assign = plainObject(spec.assign)
+    for (const [key, value] of Object.entries(assign || {})) {
+      if (typeof value !== 'string' || !value.startsWith('=')) continue
+      try {
+        evalExpr(value.slice(1), {})
+      } catch {
+        console.error(`bad assign: ${source} -${label}-> ${key} ${value}`)
+        process.exitCode = 1
+      }
+    }
     edges.push({
       source,
       target: resolveTarget(spec.target, source, machineId),
       label,
       kind,
-      guard,
+      guard: guardName(spec.guard),
+      guardSrc: guardSource(spec.guard),
       delayMs: kind === 'after' ? delayMs : null,
       code: typeof spec.code === 'string' ? spec.code : null,
-      assign: plainObject(spec.assign),
+      assign,
     })
   }
 
@@ -203,6 +402,7 @@ function compile(config) {
         kind,
         initialKey: state.initial || null,
         deep: state.history === 'deep',
+        description: typeof state.description === 'string' ? state.description : null,
       })
       for (const [event, trans] of Object.entries(state.on || {})) {
         for (const item of asList(trans)) addEdge(id, item, event, 'event')
@@ -229,6 +429,340 @@ function compile(config) {
     }
   }
   return { id: machineId, initial: config.initial, context: plainObject(config.context) || {}, nodes, edges, byId }
+}
+
+function modelOf(graph) {
+  return {
+    initial: graph.initial,
+    context: structuredClone(graph.context),
+    nodes: graph.nodes.map(({ id, parentId, kind, initialKey, deep, label, description }) =>
+      ({ id, parentId, kind, initialKey, deep, label, description })),
+    edges: graph.edges.map(({ source, target, label, kind, delayMs, code, assign, guardSrc }) =>
+      ({ source, target, label, kind, delayMs, code, assign, guardSrc })),
+  }
+}
+
+function evalExpr(source, context) {
+  const pattern = /\s*(?:(\d+(?:\.\d+)?)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)|(\|\||&&|[=!<>]=|[<>!+\-()]))/y
+  const words = new Map([['true', true], ['false', false], ['null', null]])
+  const compares = {
+    '==': (a, b) => a === b,
+    '!=': (a, b) => a !== b,
+    '<': (a, b) => a < b,
+    '>': (a, b) => a > b,
+    '<=': (a, b) => a <= b,
+    '>=': (a, b) => a >= b,
+  }
+  const tokens = []
+  let at = 0
+  let match
+  while ((match = pattern.exec(source))) {
+    at = pattern.lastIndex
+    const [, number, quoted, path, op] = match
+    tokens.push(
+      number ? { value: Number(number) }
+      : quoted ? { value: quoted.slice(1, -1).replace(/\\(.)/g, (_, char) => ({ n: '\n', t: '\t' })[char] ?? char) }
+      : path ? (words.has(path) ? { value: words.get(path) } : { path: path.split('.') })
+      : { op }
+    )
+  }
+  if (source.slice(at).trim()) fail()
+  let i = 0
+  const value = or()
+  if (i < tokens.length) fail()
+  return value
+
+  function fail() {
+    throw new SyntaxError(`not an expression: ${source}`)
+  }
+
+  function eat(op) {
+    if (tokens[i]?.op !== op) return false
+    i++
+    return true
+  }
+
+  function or() {
+    let value = and()
+    while (eat('||')) {
+      const right = and()
+      value = value || right
+    }
+    return value
+  }
+
+  function and() {
+    let value = compare()
+    while (eat('&&')) {
+      const right = compare()
+      value = value && right
+    }
+    return value
+  }
+
+  function compare() {
+    const left = sum()
+    const test = compares[tokens[i]?.op]
+    if (!test) return left
+    i++
+    return test(left, sum())
+  }
+
+  function sum() {
+    let value = unary()
+    while (tokens[i]?.op === '+' || tokens[i]?.op === '-') {
+      const op = tokens[i++].op
+      const right = unary()
+      value = op === '+' ? value + right : value - right
+    }
+    return value
+  }
+
+  function unary() {
+    if (eat('!')) return !unary()
+    if (eat('-')) return -unary()
+    return primary()
+  }
+
+  function primary() {
+    const token = tokens[i++]
+    if (token && 'value' in token) return token.value
+    if (token?.path) {
+      return token.path.reduce((value, key) => (value != null && Object.hasOwn(value, key) ? value[key] : undefined), context)
+    }
+    if (token?.op !== '(') fail()
+    const value = or()
+    if (!eat(')')) fail()
+    return value
+  }
+}
+
+function guardSource(guard) {
+  const raw = typeof guard === 'string' ? guard : typeof guard?.type === 'string' ? guard.type : null
+  if (raw === null) return null
+  try {
+    evalExpr(raw, {})
+    return raw
+  } catch {
+    return null
+  }
+}
+
+function createPlayer(model, schedule, now, onChange) {
+  const byId = new Map(model.nodes.map((node) => [node.id, node]))
+  const timers = new Map()
+  const frozen = new Map()
+  let leaves, context, memory, steps, snapshots, view
+  reset()
+  settle()
+
+  function restart() {
+    reset()
+    settle()
+    onChange()
+  }
+
+  function send(index) {
+    const forked = view < steps.length
+    if (forked) {
+      steps.length = view
+      snapshots.length = view + 1
+      frozen.clear()
+    }
+    if (enabled(model.edges[index])) {
+      apply(index)
+      settle()
+      onChange()
+    } else if (forked) {
+      arm()
+      onChange()
+    }
+  }
+
+  function scrub(index) {
+    const next = Math.max(0, Math.min(steps.length, index))
+    if (next === view) return
+    if (view === steps.length) freeze()
+    view = next
+    const shot = structuredClone(snapshots[view])
+    leaves = shot.leaves
+    context = shot.context
+    memory = shot.memory
+    if (view === steps.length) arm()
+    onChange()
+  }
+
+  function replay(indexes) {
+    reset()
+    for (const index of indexes) {
+      const edge = model.edges[index]
+      if (!edge || !matches(edge)) break
+      apply(index)
+    }
+    arm()
+    onChange()
+  }
+
+  function snapshot() {
+    const where = (test) => model.edges.flatMap((edge, index) => (test(edge) ? [index] : []))
+    return {
+      leaves: [...leaves],
+      context: structuredClone(context),
+      steps: [...steps],
+      view,
+      atLive: view === steps.length,
+      ready: where(enabled),
+      blocked: where((edge) => clickable(edge) && edge.guardSrc !== null && active(edge.source) && !passes(edge)),
+      descriptions: leaves.map((id) => byId.get(id)?.description).filter(Boolean),
+    }
+  }
+
+  function reset() {
+    disarm()
+    frozen.clear()
+    context = structuredClone(model.context)
+    memory = {}
+    steps = []
+    leaves = enter(model.initial)
+    snapshots = [structuredClone({ leaves, context, memory })]
+    view = 0
+  }
+
+  function enter(id) {
+    const node = byId.get(id)
+    if (!node) return []
+    if (node.kind === 'parallel') return kids(id).flatMap((child) => enter(child.id))
+    if (node.kind === 'history') return recall(node)
+    if (node.kind === 'compound') {
+      const next = node.initialKey ? id + '.' + node.initialKey : id
+      return next === id ? [id] : enter(next)
+    }
+    return [id]
+  }
+
+  function recall(node) {
+    const parent = byId.get(node.parentId)
+    const remembered = memory[node.parentId]
+    const fallback = parent && parent.initialKey ? node.parentId + '.' + parent.initialKey : node.parentId
+    if (!remembered) return enter(fallback)
+    if (node.deep) return enter(remembered)
+    const rest = remembered.startsWith(node.parentId + '.') ? remembered.slice(node.parentId.length + 1).split('.')[0] : ''
+    return enter(rest ? node.parentId + '.' + rest : fallback)
+  }
+
+  function apply(index) {
+    const edge = model.edges[index]
+    const from = leafLabels()
+    const before = structuredClone(context)
+    for (const [key, value] of Object.entries(edge.assign || {})) {
+      context[key] = typeof value === 'string' && value.startsWith('=') ? evalExpr(value.slice(1), before) : structuredClone(value)
+    }
+    const after = structuredClone(context)
+    for (const leaf of leaves) {
+      if (!inside(leaf, edge.source)) continue
+      for (let id = byId.get(leaf)?.parentId; id; id = byId.get(id)?.parentId) {
+        if (byId.get(id)?.kind === 'compound' && !edge.target.startsWith(id + '.')) memory[id] = leaf
+      }
+    }
+    leaves = leaves.filter((leaf) => !inside(leaf, edge.source))
+    leaves.push(...enter(edge.target))
+    steps.push({ index, label: edge.label, from, to: leafLabels(), code: edge.code, before, after })
+    snapshots.push(structuredClone({ leaves, context, memory }))
+    view = steps.length
+  }
+
+  function settle() {
+    const seen = new Set()
+    while (true) {
+      const index = model.edges.findIndex((edge) => edge.kind === 'always' && matches(edge))
+      if (index < 0 || seen.has(index)) break
+      seen.add(index)
+      apply(index)
+    }
+    arm()
+  }
+
+  function arm() {
+    model.edges.forEach((edge, index) => {
+      const due = edge.kind === 'after' && typeof edge.delayMs === 'number' && matches(edge)
+      if (due && !timers.has(index)) {
+        const delay = frozen.get(index) ?? edge.delayMs
+        timers.set(index, { cancel: schedule(() => fire(index), delay), started: now(), delay })
+      }
+      if (!due && timers.has(index)) {
+        timers.get(index).cancel()
+        timers.delete(index)
+      }
+    })
+    frozen.clear()
+  }
+
+  function fire(index) {
+    timers.delete(index)
+    if (view !== steps.length || !matches(model.edges[index])) return
+    apply(index)
+    settle()
+    onChange()
+  }
+
+  function freeze() {
+    for (const [index, timer] of timers) frozen.set(index, Math.max(0, timer.delay - (now() - timer.started)))
+    disarm()
+  }
+
+  function disarm() {
+    for (const timer of timers.values()) timer.cancel()
+    timers.clear()
+  }
+
+  function matches(edge) {
+    const winner = model.edges
+      .filter((other) => other.label === edge.label && other.kind === edge.kind && active(other.source))
+      .sort((a, b) => b.source.length - a.source.length)
+      .find(passes)
+    return winner === edge && (edge.kind !== 'done' || settled(edge.source))
+  }
+
+  function enabled(edge) {
+    return clickable(edge) && matches(edge)
+  }
+
+  function settled(id) {
+    const node = byId.get(id)
+    if (!node) return false
+    if (node.kind === 'parallel') return kids(id).every((child) => settled(child.id))
+    if (node.kind === 'compound') {
+      const leaf = leaves.find((item) => inside(item, id))
+      return Boolean(leaf && leaf !== id && byId.get(leaf)?.kind === 'final')
+    }
+    return node.kind === 'final'
+  }
+
+  function passes(edge) {
+    return edge.guardSrc === null || Boolean(evalExpr(edge.guardSrc, context))
+  }
+
+  function clickable(edge) {
+    return edge.kind !== 'always' && edge.kind !== 'after'
+  }
+
+  function active(id) {
+    return leaves.some((leaf) => inside(leaf, id))
+  }
+
+  function inside(leaf, id) {
+    return leaf === id || leaf.startsWith(id + '.')
+  }
+
+  function kids(id) {
+    return model.nodes.filter((node) => node.parentId === id)
+  }
+
+  function leafLabels() {
+    return leaves.map((id) => byId.get(id)?.label).filter(Boolean).join(' · ')
+  }
+
+  return { restart, send, scrub, replay, snapshot }
 }
 
 function layout(graph) {
@@ -390,6 +924,11 @@ function route(graph, edge, index, gutters) {
   }
   const mid = pillAnchor(graph, points)
   if (beside) mid[0] += laneOffset(graph, edge, index, true)
+  const lift = edge.guard && !beside && !same && !back ? CAPTION_H / 2 : 0
+  if (lift) {
+    mid[1] -= lift
+    if (points.length === 4) points[1][1] = points[2][1] = mid[1]
+  }
   const min = edge.kind === 'done' || edge.kind === 'error' ? 76 : 0
   const pill = pillBox(edge.label, mid[0], mid[1], min)
   return { index, edge, points, pill }
@@ -410,35 +949,15 @@ function page(graph, title) {
     ...graph.markers.map((node) => markerEl(node)),
     ...graph.routes.map((route) => pillEl(route)),
   ].join('\n')
-  const model = {
-    initial: graph.initial,
-    context: structuredClone(graph.context),
-    nodes: graph.nodes.map((node) => ({
-      id: node.id,
-      parentId: node.parentId,
-      kind: node.kind,
-      initialKey: node.initialKey,
-      deep: node.deep,
-      label: node.label,
-    })),
-    edges: graph.edges.map((edge) => ({
-      source: edge.source,
-      target: edge.target,
-      label: edge.label,
-      kind: edge.kind,
-      delayMs: edge.delayMs,
-      code: edge.code,
-      assign: edge.assign,
-    })),
-  }
   return `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
 <style>
+  :root { --ease: cubic-bezier(0.2, 0, 0, 1); }
   html, body { margin: 0; background: #070708; color: ${INK}; }
-  body { min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+  body { min-height: 100vh; display: flex; align-items: center; justify-content: center; -webkit-font-smoothing: antialiased; }
   .shell {
     display: flex;
     align-items: flex-start;
@@ -455,12 +974,39 @@ function page(graph, title) {
     background: #070708;
     color: ${INK};
     font: 13px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
-    white-space: pre-wrap;
   }
   @media (max-width: 720px) {
     .shell { flex-direction: column; align-items: center; }
     #trace { flex-basis: auto; width: min(280px, 100%); }
   }
+  .kicker {
+    margin: 0 0 8px;
+    font: 700 11px "Segoe UI", system-ui, sans-serif;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #8d91a3;
+  }
+  #context { margin: 0 0 22px; font: inherit; white-space: pre-wrap; font-variant-numeric: tabular-nums; }
+  #steps { position: relative; display: grid; gap: 2px; max-height: 46vh; overflow-y: auto; }
+  .row {
+    display: grid;
+    gap: 2px;
+    padding: 6px 10px;
+    border: 0;
+    border-left: 2px solid transparent;
+    border-radius: 0 8px 8px 0;
+    background: transparent;
+    color: ${MUTED};
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: opacity 160ms var(--ease), background-color 160ms var(--ease), border-color 160ms var(--ease);
+  }
+  .row b { color: ${INK}; font-weight: 700; letter-spacing: 0.04em; }
+  .row code { font: inherit; color: #8d91a3; }
+  .row:hover { border-left-color: #3a3d4c; }
+  .row.on { border-left-color: #f4f6f8; background: #12131a; }
+  .row.ahead { opacity: 0.4; }
   .status {
     margin: 0;
     font-family: "Segoe UI", system-ui, sans-serif;
@@ -481,8 +1027,16 @@ function page(graph, title) {
     font-weight: 700;
     letter-spacing: 0.08em;
   }
-  .bar { display: flex; align-items: center; gap: 18px; }
-  #restart {
+  .note {
+    margin: 6px 0 0;
+    max-width: 52ch;
+    font: 13px/1.45 "Segoe UI", system-ui, sans-serif;
+    color: ${MUTED};
+    text-wrap: pretty;
+  }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 18px; }
+  .controls { display: flex; gap: 8px; }
+  .controls button {
     font: 700 11px "Segoe UI", system-ui, sans-serif;
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -492,32 +1046,45 @@ function page(graph, title) {
     border-radius: 999px;
     padding: 7px 12px;
     cursor: pointer;
+    transition: border-color 160ms var(--ease), opacity 160ms var(--ease), transform 160ms var(--ease);
   }
-  #restart:hover { border-color: #f4f6f8; }
+  .controls button:hover:enabled { border-color: #f4f6f8; }
+  .controls button:active:enabled { transform: scale(0.96); }
+  .controls button:disabled { opacity: 0.35; cursor: default; }
   svg { height: 78vh; width: auto; max-width: 100%; }
   text { font-family: "Segoe UI", system-ui, sans-serif; }
-  [data-node] { opacity: 0.4; }
+  [data-node] { opacity: 0.4; transition: opacity 160ms var(--ease); }
   [data-node].live { opacity: 1; }
-  .card { fill: ${CARD}; stroke: ${CARD_LINE}; stroke-width: 1.5; }
-  .region { fill: ${CARD}; stroke: ${CARD_LINE}; stroke-width: 1.5; stroke-dasharray: 6 5; }
+  [data-path] { transition: opacity 160ms var(--ease); }
+  .card { fill: ${CARD}; stroke: ${CARD_LINE}; stroke-width: 1.5; transition: fill 160ms var(--ease), stroke 160ms var(--ease); }
+  .region { fill: ${CARD}; stroke: ${CARD_LINE}; stroke-width: 1.5; stroke-dasharray: 6 5; transition: fill 160ms var(--ease), stroke 160ms var(--ease); }
   .live .card, .live .region { fill: #3a3c4e; stroke: #f4f6f8; stroke-width: 1.75; }
-  .line { fill: none; stroke: #3e4152; stroke-width: 1.75; }
+  .line { fill: none; stroke: #3e4152; stroke-width: 1.75; transition: stroke 160ms var(--ease); }
   .hot .line { stroke: #f4f6f8; stroke-width: 2; marker-end: url(#arrow-hot); }
-  .pill { fill: #12131a; stroke: #3a3d4c; stroke-width: 1.5; }
-  .event { fill: #8b8fa3; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; }
+  .pill { fill: #12131a; stroke: #3a3d4c; stroke-width: 1.5; transition: fill 160ms var(--ease), stroke 160ms var(--ease); }
+  .event { fill: #8b8fa3; font-size: 13px; font-weight: 700; letter-spacing: 0.06em; transition: fill 160ms var(--ease); }
+  [data-edge] { transform-box: fill-box; transform-origin: center; transition: opacity 160ms var(--ease), transform 160ms var(--ease); }
   .hot .pill { fill: #f4f6f8; stroke: #f4f6f8; }
   [data-edge].hot, [data-edge].hot * { cursor: pointer; }
+  [data-edge].hot:active { transform: scale(0.96); }
   .hot .event { fill: #14151c; }
   .hot.kind-done .pill, .hot.kind-invoke .pill { fill: #10281f; stroke: ${DONE}; }
   .hot.kind-done .event, .hot.kind-invoke .event { fill: #c8f8df; }
+  .blocked .pill { stroke: #6b6f84; stroke-dasharray: 5 4; }
+  [data-edge].blocked, [data-edge].blocked * { cursor: not-allowed; }
+  [data-edge]:focus { outline: none; }
+  [data-edge]:focus-visible .pill { stroke: #8ab4f8; stroke-width: 3; }
   .cold { opacity: 0.42; }
   .name { fill: ${INK}; font-size: 18px; font-weight: 600; }
   .guard { fill: ${MUTED}; font-size: 12px; }
+  @media (prefers-reduced-motion: reduce) {
+    [data-node], [data-path], [data-edge], .card, .region, .line, .pill, .event, .row, .controls button { transition: none; }
+  }
 </style>
 <body>
 <div class="shell">
 <div class="stage">
-<svg viewBox="${view}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${esc(title)} statechart">
+<svg viewBox="${view}" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="${esc(title)} statechart">
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 1.2 L9 5 L0 8.8 Z" fill="#3e4152"/>
@@ -529,189 +1096,140 @@ function page(graph, title) {
   ${body}
 </svg>
 <div class="bar">
+<div>
 <p class="status" id="status"></p>
+<p class="note" id="note" hidden></p>
+</div>
+<div class="controls">
+<button type="button" id="back">Back</button>
 <button type="button" id="restart">Restart</button>
+<button type="button" id="forward">Forward</button>
+<button type="button" id="share">Copy link</button>
 </div>
 </div>
-<aside id="trace"></aside>
+</div>
+<aside id="trace">
+<p class="kicker">State</p>
+<pre id="context"></pre>
+<p class="kicker">Steps</p>
+<div id="steps"></div>
+</aside>
 </div>
 <script>
-const graph = ${JSON.stringify(model)}
+const graph = ${JSON.stringify(modelOf(graph)).replaceAll('<', '\\u003c')}
+${evalExpr.toString()}
+${createPlayer.toString()}
 const byId = new Map(graph.nodes.map((node) => [node.id, node]))
-const nodesOf = (parentId) => graph.nodes.filter((node) => node.parentId === parentId)
+const $ = (id) => document.getElementById(id)
+const player = createPlayer(graph, (fn, ms) => {
+  const handle = setTimeout(fn, ms)
+  return () => clearTimeout(handle)
+}, Date.now, paint)
+let shown = null
+let copied = null
 
-function enter(id) {
-  const node = byId.get(id)
-  if (!node) return []
-  if (node.kind === 'parallel') return nodesOf(id).flatMap((child) => enter(child.id))
-  if (node.kind === 'history') return recall(node)
-  if (node.kind === 'compound') {
-    const next = node.initialKey ? id + '.' + node.initialKey : id
-    return next === id ? [id] : enter(next)
-  }
-  return [id]
-}
-
-function recall(node) {
-  const parent = byId.get(node.parentId)
-  const remembered = memory[node.parentId]
-  const fallback = parent && parent.initialKey ? node.parentId + '.' + parent.initialKey : node.parentId
-  if (!remembered) return enter(fallback)
-  if (node.deep) return enter(remembered)
-  const rest = remembered.startsWith(node.parentId + '.') ? remembered.slice(node.parentId.length + 1).split('.')[0] : ''
-  return enter(rest ? node.parentId + '.' + rest : fallback)
-}
-
-let memory = {}
-let leaves = enter(graph.initial)
-const initialContext = structuredClone(graph.context || {})
-let context = structuredClone(initialContext)
-let steps = []
-const timers = new Map()
-settle()
-paint()
-
-function restart() {
-  for (const handle of timers.values()) clearTimeout(handle)
-  timers.clear()
-  memory = {}
-  context = structuredClone(initialContext)
-  steps = []
-  leaves = enter(graph.initial)
-  settle()
-  paint()
-}
-
-document.getElementById('restart').addEventListener('click', restart)
+$('restart').addEventListener('click', () => player.restart())
+$('back').addEventListener('click', () => player.scrub(shown.view - 1))
+$('forward').addEventListener('click', () => player.scrub(shown.view + 1))
+$('share').addEventListener('click', () => {
+  navigator.clipboard?.writeText(location.href).then(() => {
+    $('share').textContent = 'Copied'
+    clearTimeout(copied)
+    copied = setTimeout(() => { $('share').textContent = 'Copy link' }, 1200)
+  })
+})
+$('steps').addEventListener('click', (event) => {
+  const row = event.target.closest('[data-view]')
+  if (row) player.scrub(Number(row.dataset.view))
+})
+document.querySelector('svg').addEventListener('click', (event) => {
+  const pill = event.target.closest('[data-edge]')
+  if (pill) take(Number(pill.dataset.edge))
+})
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'r' && !event.metaKey && !event.ctrlKey && !event.altKey) restart()
+  if (event.metaKey || event.ctrlKey || event.altKey) return
+  const pill = event.target.closest('[data-edge]')
+  if (pill && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault()
+    take(Number(pill.dataset.edge))
+  } else if (/^[1-9]$/.test(event.key)) {
+    const index = shown.ready[Number(event.key) - 1]
+    if (index !== undefined) player.send(index)
+  } else if (event.key === 'r') {
+    player.restart()
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    event.preventDefault()
+    player.scrub(shown.view + (event.key === 'ArrowLeft' ? -1 : 1))
+  } else if (event.key === 'Home') {
+    event.preventDefault()
+    player.scrub(0)
+  } else if (event.key === 'End') {
+    event.preventDefault()
+    player.scrub(shown.steps.length)
+  }
 })
 
-document.querySelectorAll('[data-edge]').forEach((pill) => {
-  pill.addEventListener('click', () => {
-    const edge = graph.edges[Number(pill.dataset.edge)]
-    if (!enabled(edge)) return
-    apply(edge)
-    settle()
-    paint()
-  })
-})
+window.addEventListener('hashchange', follow)
+if (!follow()) paint()
 
-function apply(edge) {
-  const from = leafLabels()
-  const before = structuredClone(context)
-  if (edge.assign) Object.assign(context, edge.assign)
-  const after = structuredClone(context)
-  const target = edge.target
-  for (const leaf of leaves) {
-    if (leaf !== edge.source && !leaf.startsWith(edge.source + '.')) continue
-    let id = leaf
-    while (id) {
-      const parentId = byId.get(id) && byId.get(id).parentId
-      if (!parentId) break
-      const parent = byId.get(parentId)
-      if (parent && parent.kind === 'compound' && !target.startsWith(parentId + '.')) memory[parentId] = leaf
-      id = parentId
-    }
-  }
-  leaves = leaves.filter((leaf) => leaf !== edge.source && !leaf.startsWith(edge.source + '.'))
-  leaves.push(...enter(edge.target))
-  steps.push({ label: edge.label, from, to: leafLabels(), code: edge.code, before, after })
-  if (steps.length > 12) steps.shift()
-}
-
-function leafLabels() {
-  return leaves.map((id) => byId.get(id)?.label).filter(Boolean).join(' · ')
-}
-
-function settle() {
-  const seen = new Set()
-  while (true) {
-    const index = graph.edges.findIndex((edge) => edge.kind === 'always' && matches(edge))
-    if (index < 0 || seen.has(index)) break
-    seen.add(index)
-    apply(graph.edges[index])
-  }
-  graph.edges.forEach((edge, index) => {
-    const armed = edge.kind === 'after' && typeof edge.delayMs === 'number' && matches(edge)
-    if (armed && !timers.has(index)) {
-      const handle = setTimeout(() => {
-        timers.delete(index)
-        if (!matches(edge)) return
-        apply(edge)
-        settle()
-        paint()
-      }, edge.delayMs)
-      timers.set(index, handle)
-    }
-    if (!armed && timers.has(index)) {
-      clearTimeout(timers.get(index))
-      timers.delete(index)
-    }
-  })
-}
-
-function enabled(edge) {
-  if (edge.kind === 'always' || edge.kind === 'after') return false
-  return matches(edge)
-}
-
-function matches(edge) {
-  const same = graph.edges.filter((other) =>
-    other.label === edge.label &&
-    other.kind === edge.kind &&
-    leaves.some((leaf) => leaf === other.source || leaf.startsWith(other.source + '.'))
-  )
-  if (!same.length) return false
-  same.sort((a, b) => b.source.length - a.source.length)
-  if (same[0] !== edge) return false
-  if (edge.kind === 'done' && !settled(edge.source)) return false
+function follow() {
+  if (!/^#\\d+(?:\\.\\d+)*$/.test(location.hash)) return false
+  player.replay(location.hash.slice(1).split('.').map(Number))
   return true
 }
 
-function settled(id) {
-  const node = byId.get(id)
-  if (!node) return false
-  if (node.kind === 'parallel') return nodesOf(id).every((child) => settled(child.id))
-  if (node.kind === 'compound') {
-    const leaf = leaves.find((item) => item === id || item.startsWith(id + '.'))
-    return Boolean(leaf && leaf !== id && byId.get(leaf)?.kind === 'final')
-  }
-  return node.kind === 'final'
+function take(index) {
+  if (shown.ready.includes(index)) player.send(index)
 }
 
 function paint() {
+  shown = player.snapshot()
+  const { leaves, steps, view, ready, blocked } = shown
   const live = new Set()
   for (const leaf of leaves) {
-    let id = leaf
-    while (id) {
-      live.add(id)
-      id = byId.get(id)?.parentId ?? null
-    }
+    for (let id = leaf; id; id = byId.get(id)?.parentId) live.add(id)
   }
   for (const node of graph.nodes) {
     document.querySelector('[data-node="' + CSS.escape(node.id) + '"]').classList.toggle('live', live.has(node.id))
   }
   graph.edges.forEach((edge, index) => {
-    const on = enabled(edge)
+    const hot = ready.includes(index)
+    const stuck = blocked.includes(index)
     document.querySelectorAll('[data-edge="' + index + '"], [data-path="' + index + '"]').forEach((el) => {
-      el.classList.toggle('hot', on)
-      el.classList.toggle('cold', !on)
+      el.classList.toggle('hot', hot)
+      el.classList.toggle('blocked', stuck)
+      el.classList.toggle('cold', !hot && !stuck)
     })
+    document.querySelector('[data-edge="' + index + '"]').setAttribute('tabindex', hot ? '0' : '-1')
   })
   const safe = (value) => String(value).replace(/[&<>]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[char])
   const here = leaves.map((id) => byId.get(id)?.label).filter(Boolean)
-  const ready = graph.edges.filter((edge) => enabled(edge)).map((edge) => edge.label)
-  document.getElementById('status').innerHTML =
+  const chips = ready.map((index, i) => '<i>' + (i < 9 ? String(i + 1) + ' ' : '') + safe(graph.edges[index].label) + '</i>')
+  $('status').innerHTML =
     here.map((name) => '<b>' + safe(name) + '</b>').join('<span class="sep">·</span>') +
     '<span class="sep">·</span>' +
-    (ready.length ? 'send ' + ready.map((name) => '<i>' + safe(name) + '</i>').join('') : 'no events')
-  const trace = ['state', JSON.stringify(context, null, 2)]
-  for (const step of steps) {
-    trace.push('', step.from + ' → ' + step.to, step.label)
-    if (step.code) trace.push(step.code)
-  }
-  document.getElementById('trace').textContent = trace.join('\\n')
+    (chips.length ? 'send ' + chips.join('') : 'no events')
+  $('note').textContent = shown.descriptions.join(' · ')
+  $('note').hidden = !shown.descriptions.length
+  $('context').textContent = JSON.stringify(shown.context, null, 2)
+  const list = $('steps')
+  const refocus = list.contains(document.activeElement)
+  const row = (n, inner) =>
+    '<button type="button" class="row' + (n === view ? ' on' : n > view ? ' ahead' : '') + '" data-view="' + n + '">' + inner + '</button>'
+  list.innerHTML = [
+    row(0, '<b>Start</b>'),
+    ...steps.map((step, i) => row(i + 1,
+      '<b>' + safe(step.label) + '</b><span>' + safe(step.from) + ' → ' + safe(step.to) + '</span>' +
+      (step.code ? '<code>' + safe(step.code) + '</code>' : ''))),
+  ].join('')
+  const on = list.querySelector('.on')
+  if (refocus) on.focus({ preventScroll: true })
+  if (on.offsetTop < list.scrollTop) list.scrollTop = on.offsetTop
+  else if (on.offsetTop + on.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = on.offsetTop + on.offsetHeight - list.clientHeight
+  $('back').disabled = view === 0
+  $('forward').disabled = shown.atLive
+  const trail = steps.slice(0, view).map((step) => step.index).join('.')
+  if (location.hash.slice(1) !== trail) history.replaceState(null, '', location.pathname + location.search + (trail ? '#' + trail : ''))
 }
 </script>
 `
@@ -776,7 +1294,7 @@ function pillEl(route) {
   const guard = guardBlock(edge).lines.map((line, lineIndex) =>
     `<text class="guard" x="${pill.x + pill.w / 2}" y="${pill.y + pill.h + 14 + lineIndex * GUARD_LEAD}" text-anchor="middle">${esc(line)}</text>`
   ).join('')
-  return `<g data-edge="${index}" class="kind-${edge.kind}">
+  return `<g data-edge="${index}" class="kind-${edge.kind}" role="button" aria-label="${esc(edge.label)}" tabindex="-1">
     <rect class="pill" x="${pill.x}" y="${pill.y}" width="${pill.w}" height="${pill.h}" rx="${pill.h / 2}"/>
     ${check}
     <text class="event" x="${textX}" y="${pill.y + pill.h / 2}" text-anchor="middle" dominant-baseline="central" fill="${tone}">${esc(edge.label)}</text>
